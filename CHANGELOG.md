@@ -22,6 +22,13 @@ patch never does.
 
 ### Fixed
 
+- **Partition parsing and probing use the source's logical sector
+  size.** GPT header, entry array, MBR and EBR reads assumed 512-byte
+  sectors, so a 4Kn disk was probed at the wrong offset and never
+  detected or mounted. `BlockSource::sector_size` exposes the detected
+  size (512 for regular files), `Partition` records the sector size it
+  was parsed under, and the watcher and service probe at
+  `start_lba * sector_size`.
 - **The probe reads as far into a partition as the backend asks.** Both
   probe paths read a fixed 4 KiB, so a filesystem whose magic is past it
   was never detected and its disks were silently never auto-mounted. They

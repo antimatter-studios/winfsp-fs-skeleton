@@ -5,9 +5,11 @@
 //! `parts` subcommand and (later) by the partition selector when mounting
 //! a whole-disk image / `\\.\PhysicalDriveN`.
 //!
-//! Sector size is fixed at 512 here. Real 4Kn drives need detection
-//! (Windows: `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX`). That lands together with
-//! the Win32 raw-device `BlockDevice` impl.
+//! The logical sector size comes from [`BlockSource::sector_size`]: 512
+//! for regular-file images (and the default), or the detected value
+//! (`IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` on Windows) for a 4Kn device.
+//! Every MBR, GPT header, GPT entry array and EBR read is at
+//! `lba * sector_size`.
 
 use crate::device::{BlockSource, FileSource};
 use anyhow::{bail, Context, Result};
@@ -21,10 +23,14 @@ const GPT_SIG: &[u8] = b"EFI PART";
 /// One partition entry, normalised across MBR and GPT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Partition {
-    /// First LBA of the partition (sector index, sector size = 512).
+    /// First LBA of the partition (logical sector index; multiply by
+    /// `sector_size` for its byte offset).
     pub start_lba: u64,
-    /// Length in sectors.
+    /// Length in logical sectors.
     pub num_sectors: u64,
+    /// Logical sector size in bytes the partition was parsed under
+    /// (512 for regular-file images, 4096 on a 4Kn device).
+    pub sector_size: u64,
     /// Short human-readable kind: `GPT:linux`, `GPT:efi`, `GPT:msbasic`,
     /// `GPT:swap`, `GPT:<hex-guid>`, `MBR:0x83` etc.
     pub kind: String,
@@ -42,6 +48,10 @@ pub fn list(path: &Path) -> Result<Vec<Partition>> {
 /// Parse the partition table from any [`BlockSource`]. Detects GPT (via
 /// 0xEE protective MBR entry) and falls back to plain MBR.
 pub fn list_from_source(src: &dyn BlockSource) -> Result<Vec<Partition>> {
+    let sector_size = src.sector_size();
+    if sector_size == 0 || !sector_size.is_power_of_two() {
+        bail!("implausible logical sector size: {sector_size}");
+    }
     let mut mbr = [0u8; 512];
     src.read_at(0, &mut mbr).context("reading MBR sector")?;
 
@@ -50,11 +60,11 @@ pub fn list_from_source(src: &dyn BlockSource) -> Result<Vec<Partition>> {
     }
 
     if has_gpt_protective(&mbr) {
-        parse_gpt(src).context("parsing GPT")
+        parse_gpt(src, sector_size).context("parsing GPT")
     } else {
         let mut out = Vec::new();
         let mut extended = Vec::new();
-        for p in parse_mbr(&mbr) {
+        for p in parse_mbr(&mbr, sector_size) {
             if is_extended(&p.kind) {
                 extended.push(p);
             } else {
@@ -62,7 +72,7 @@ pub fn list_from_source(src: &dyn BlockSource) -> Result<Vec<Partition>> {
             }
         }
         for ext in &extended {
-            walk_ebr_chain(src, ext, &mut out);
+            walk_ebr_chain(src, sector_size, ext, &mut out);
         }
         Ok(out)
     }
@@ -90,20 +100,25 @@ fn is_extended(kind: &str) -> bool {
 /// the primaries still come through — at an unreadable EBR, a missing
 /// boot signature, a link outside the extended partition, an EBR already
 /// visited, or after [`MAX_LOGICALS`] hops.
-fn walk_ebr_chain(src: &dyn BlockSource, ext: &Partition, out: &mut Vec<Partition>) {
+fn walk_ebr_chain(
+    src: &dyn BlockSource,
+    sector_size: u64,
+    ext: &Partition,
+    out: &mut Vec<Partition>,
+) {
     let ext_end = ext.start_lba + ext.num_sectors;
     let mut visited = Vec::new();
     let mut ebr_lba = ext.start_lba;
     while visited.len() < MAX_LOGICALS && !visited.contains(&ebr_lba) {
         visited.push(ebr_lba);
         let mut ebr = [0u8; 512];
-        if src.read_at(ebr_lba * SECTOR, &mut ebr).is_err()
+        if src.read_at(ebr_lba * sector_size, &mut ebr).is_err()
             || ebr[MBR_SIG_OFF] != 0x55
             || ebr[MBR_SIG_OFF + 1] != 0xAA
         {
             return;
         }
-        let slots = parse_mbr(&ebr);
+        let slots = parse_mbr(&ebr, sector_size);
         let mut next = None;
         for slot in slots.into_iter().take(2) {
             if is_extended(&slot.kind) {
@@ -134,7 +149,7 @@ fn has_gpt_protective(mbr: &[u8; 512]) -> bool {
     false
 }
 
-fn parse_mbr(mbr: &[u8; 512]) -> Vec<Partition> {
+fn parse_mbr(mbr: &[u8; 512], sector_size: u64) -> Vec<Partition> {
     let mut out = Vec::new();
     for i in 0..4 {
         let off = MBR_PART_OFF + i * 16;
@@ -147,6 +162,7 @@ fn parse_mbr(mbr: &[u8; 512]) -> Vec<Partition> {
         out.push(Partition {
             start_lba: lba,
             num_sectors: len,
+            sector_size,
             kind: format!("MBR:0x{kind_byte:02x}"),
             name: None,
         });
@@ -154,9 +170,9 @@ fn parse_mbr(mbr: &[u8; 512]) -> Vec<Partition> {
     out
 }
 
-fn parse_gpt(src: &dyn BlockSource) -> Result<Vec<Partition>> {
+fn parse_gpt(src: &dyn BlockSource, sector_size: u64) -> Result<Vec<Partition>> {
     let mut hdr = [0u8; 512];
-    src.read_at(SECTOR, &mut hdr)
+    src.read_at(sector_size, &mut hdr)
         .context("reading GPT header sector")?;
     if &hdr[0..8] != GPT_SIG {
         bail!("GPT header signature missing (expected \"EFI PART\")");
@@ -177,7 +193,7 @@ fn parse_gpt(src: &dyn BlockSource) -> Result<Vec<Partition>> {
 
     let total = n_entries as usize * entry_size;
     let mut buf = vec![0u8; total];
-    src.read_at(part_array_lba * SECTOR, &mut buf)
+    src.read_at(part_array_lba * sector_size, &mut buf)
         .context("reading GPT entries")?;
 
     let mut out = Vec::new();
@@ -196,6 +212,7 @@ fn parse_gpt(src: &dyn BlockSource) -> Result<Vec<Partition>> {
         out.push(Partition {
             start_lba: start,
             num_sectors: end - start + 1,
+            sector_size,
             kind: classify_gpt_guid(&type_guid),
             name: if name.is_empty() { None } else { Some(name) },
         });
@@ -456,6 +473,80 @@ mod tests {
         assert_eq!(parts[1].start_lba, 4048);
         assert_eq!(parts[1].num_sectors, 1000);
         std::fs::remove_file(&path).ok();
+    }
+
+    const FOUR_KN_MAGIC: &[u8] = b"4KN-MAGIC";
+
+    struct FourKnMagic;
+
+    impl crate::FsBackend for FourKnMagic {
+        const FS_NAME: &'static str = "fourkn";
+        const SERVICE_NAME: &'static str = "FourKnWatcher";
+        const LAUNCHER_SERVICE_CLASS: &'static str = "fourkn-mount";
+        const FILE_EXTENSION: &'static str = "img";
+
+        fn detect(bytes: &[u8]) -> bool {
+            bytes.starts_with(FOUR_KN_MAGIC)
+        }
+    }
+
+    #[test]
+    fn parses_4kn_gpt_and_probes_at_real_byte_offset() {
+        const SECTOR: usize = 4096;
+        const TOTAL_SECTORS: usize = 4096;
+        const PART_START_LBA: u64 = 16;
+        const PART_SECTORS: u64 = 2048;
+
+        let mut img = vec![0u8; SECTOR * TOTAL_SECTORS];
+
+        // Protective MBR in the first 512 bytes of logical sector 0.
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        img[MBR_PART_OFF + 4] = 0xEE;
+
+        // GPT header at LBA 1 of a 4096-byte logical sector.
+        let hdr_off = SECTOR;
+        img[hdr_off..hdr_off + 8].copy_from_slice(GPT_SIG);
+        img[hdr_off + 12..hdr_off + 16].copy_from_slice(&92u32.to_le_bytes());
+        img[hdr_off + 72..hdr_off + 80].copy_from_slice(&2u64.to_le_bytes());
+        img[hdr_off + 80..hdr_off + 84].copy_from_slice(&1u32.to_le_bytes());
+        img[hdr_off + 84..hdr_off + 88].copy_from_slice(&128u32.to_le_bytes());
+
+        // Partition entry array at LBA 2 (byte 8192).
+        let arr_off = 2 * SECTOR;
+        img[arr_off..arr_off + 16].copy_from_slice(&GUID_LINUX_FS);
+        img[arr_off + 32..arr_off + 40].copy_from_slice(&PART_START_LBA.to_le_bytes());
+        img[arr_off + 40..arr_off + 48]
+            .copy_from_slice(&(PART_START_LBA + PART_SECTORS - 1).to_le_bytes());
+
+        // Magic at the partition's real byte offset on the 4Kn disk.
+        let part_byte_offset = PART_START_LBA as usize * SECTOR;
+        img[part_byte_offset..part_byte_offset + FOUR_KN_MAGIC.len()]
+            .copy_from_slice(FOUR_KN_MAGIC);
+
+        let path = tmp_path("gpt_4kn");
+        write_image(&path, &img);
+        let src = FileSource::open_with_sector(&path, 4096).unwrap();
+        let parts = list_from_source(&src).unwrap();
+        let mut magic = [0u8; FOUR_KN_MAGIC.len()];
+        src.read_at(part_byte_offset as u64, &mut magic).unwrap();
+        let detected = crate::probe::detect_at::<FourKnMagic, _>(&src, part_byte_offset as u64);
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(parts.len(), 1, "got {parts:?}");
+        assert_eq!(
+            parts[0].start_lba * 4096,
+            part_byte_offset as u64,
+            "start LBA {0} on a 4Kn disk is not byte offset {1}",
+            parts[0].start_lba,
+            part_byte_offset
+        );
+        assert_eq!(parts[0].num_sectors, PART_SECTORS);
+        assert_eq!(&magic, FOUR_KN_MAGIC);
+        assert!(
+            detected,
+            "magic at the partition's real byte offset was not detected"
+        );
     }
 
     #[test]

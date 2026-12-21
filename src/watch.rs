@@ -367,7 +367,7 @@ mod imp {
 
         for (idx, part) in parts.iter().enumerate() {
             let n = idx + 1;
-            let part_offset = part.start_lba * 512;
+            let part_offset = part.start_lba * part.sector_size;
             match probe_at_offset::<B>(disk_path, part_offset) {
                 Ok(true) => {
                     spawn_partition_mount::<B>(state, disk_path, n);
