@@ -55,6 +55,27 @@ else
   printf '%s\n' "$left"
 fi
 
+# 1b. No reference release value survives in the customized winget
+# manifests, and the release version is a placeholder the release helper
+# must fill before winget validate could accept it.
+winget_left="$(grep -rn -E '0\.1\.0|2026-05-08|v0\.1\.0|5CDA072B13625F877BA8866052DFC46E7C4F348958E3164D3E45E7047311F8AA|BEBC7A8782B645008DB44AEFB972B715BE6E25F077B158D144836D0A32B1BC1A' "$out/winget" 2>/dev/null || true)"
+if [[ -z "$winget_left" ]]; then
+  ok "no reference release version, date or hash is left in winget/"
+else
+  fail "reference release values are left in winget/:"
+  printf '%s\n' "$winget_left"
+fi
+
+missing_placeholder=""
+for f in "$out/winget/installer.yaml" "$out/winget/locale.en-US.yaml" "$out/winget/version.yaml"; do
+  grep -q '@@WINGET_VERSION@@' "$f" || missing_placeholder+=" $(basename "$f")"
+done
+if [[ -z "$missing_placeholder" ]]; then
+  ok "the customized winget manifests carry the release version placeholder"
+else
+  fail "the customized winget manifests lack @@WINGET_VERSION@@:$missing_placeholder"
+fi
+
 # 2. Every Mount-*.ps1 the installer names is a file it can install.
 missing=""
 for f in $(grep -rhoE 'Mount-[A-Za-z0-9]+\.ps1' "$out/installer" | sort -u); do

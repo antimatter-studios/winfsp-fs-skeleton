@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: AntimatterStudios.ext4-win-driver
-PackageVersion: 0.1.0
+PackageVersion: @@WINGET_VERSION@@
 PackageLocale: en-US
 Publisher: Antimatter Studios
 PublisherUrl: https://github.com/antimatter-studios

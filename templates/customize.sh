@@ -267,7 +267,7 @@ done < <(find "$TARGET/installer" "$TARGET/.github" "$TARGET/winget" -type f -pr
 cat <<EOF
 customized templates -> $TARGET
 
-  installer/                 (Bundle.wxs, Product.wxs, build.ps1, Mount-${fs_title}.ps1, update-winfsp-pin.sh)
+  installer/                 (Bundle.wxs, Product.wxs, build.ps1, Mount-${fs_title}.ps1, update-winfsp-pin.sh, update-winget.sh)
   .github/workflows/release.yml
   winget/                    (installer.yaml, locale.en-US.yaml, version.yaml)
 

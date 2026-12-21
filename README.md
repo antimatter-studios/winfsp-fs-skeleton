@@ -28,7 +28,8 @@ working end-to-end reference.
   `GUID_DEVINTERFACE_DISK` constant, `DEV_BROADCAST_DEVICEINTERFACE_W`
   payload parsing.
 - **Templates** (under `templates/`) -- WiX MSI + Burn bootstrapper,
-  GH Actions release workflow (x64 + arm64), winget manifest skeleton.
+  GH Actions release workflow (x64 + arm64), winget manifest templates
+  with a per-release generator (`installer/update-winget.sh`).
 
 ## What the consumer owns
 
@@ -285,9 +286,12 @@ mount, offset all FS reads by `partition::list(disk)[part-1].start_lba
 ### 5. Ship
 
 `customize.sh` already laid down the MSI/Burn bundle, the GitHub
-release workflow, and the winget manifest. See
-[`templates/README.md`](templates/README.md) for tagging conventions
-and the WinFsp-pin update flow.
+release workflow, and the placeholder winget manifests. After both
+architecture Setup.exe files are built, `installer/update-winget.sh
+--tag v<X.Y.Z> --dist dist` fills the per-release winget manifests
+under `winget/v<X.Y.Z>/`, and the release workflow runs it for each
+release. See [`templates/README.md`](templates/README.md) for tagging
+conventions and the WinFsp-pin and winget update flows.
 
 ## Licensing
 
