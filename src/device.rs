@@ -52,6 +52,13 @@ pub trait BlockSource: Send + Sync {
     }
 }
 
+#[cfg(all(test, windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IoTrace {
+    Read { offset: u64, len: usize },
+    Write { offset: u64, len: usize },
+}
+
 /// File-backed source. Works for regular files everywhere and for raw
 /// Windows devices (`\\.\X:`, `\\.\PhysicalDriveN`).
 pub struct FileSource {
@@ -65,6 +72,8 @@ pub struct FileSource {
     /// because Windows raw-disk handles reject `ReadFile` calls
     /// whose offset or length isn't a multiple of the sector size.
     sector: u64,
+    #[cfg(all(test, windows))]
+    io_log: std::sync::Mutex<Vec<IoTrace>>,
 }
 
 impl FileSource {
@@ -78,6 +87,8 @@ impl FileSource {
             size,
             writable: false,
             sector,
+            #[cfg(all(test, windows))]
+            io_log: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -94,22 +105,49 @@ impl FileSource {
             size,
             writable: true,
             sector,
+            #[cfg(all(test, windows))]
+            io_log: std::sync::Mutex::new(Vec::new()),
         })
     }
 
-    /// Test-only: open a regular file but force a non-trivial sector
-    /// size so the slow alignment path in `read_at` is exercised on
-    /// hosts where `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` doesn't apply.
+    /// Test-only: open a regular file read-write but force a non-trivial
+    /// sector size so the slow alignment paths in `read_at` and
+    /// `write_at` are exercised on hosts where
+    /// `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` doesn't apply.
     #[cfg(test)]
     pub(crate) fn open_with_sector(path: &Path, sector: u64) -> Result<Self> {
-        let file = open_with_share(path, false)?;
+        let file = open_with_share(path, true)?;
         let size = compute_size(&file).with_context(|| format!("sizing {path:?}"))?;
         Ok(Self {
             file,
             size,
-            writable: false,
+            writable: true,
             sector,
+            #[cfg(all(test, windows))]
+            io_log: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    #[cfg(windows)]
+    fn seek_read_logged(&self, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        use std::os::windows::fs::FileExt;
+        #[cfg(test)]
+        self.io_log.lock().unwrap().push(IoTrace::Read {
+            offset,
+            len: buf.len(),
+        });
+        self.file.seek_read(buf, offset)
+    }
+
+    #[cfg(windows)]
+    fn seek_write_logged(&self, buf: &[u8], offset: u64) -> std::io::Result<usize> {
+        use std::os::windows::fs::FileExt;
+        #[cfg(test)]
+        self.io_log.lock().unwrap().push(IoTrace::Write {
+            offset,
+            len: buf.len(),
+        });
+        self.file.seek_write(buf, offset)
     }
 }
 
@@ -134,8 +172,6 @@ impl BlockSource for FileSource {
 
     #[cfg(windows)]
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        use std::os::windows::fs::FileExt;
-
         // Fast path: regular files (sector == 1) or raw-device reads
         // that happen to already be sector-aligned. Avoids the bounce
         // buffer + memcpy for the common case.
@@ -149,9 +185,7 @@ impl BlockSource for FileSource {
         {
             let mut total = 0usize;
             while total < buf.len() {
-                let n = self
-                    .file
-                    .seek_read(&mut buf[total..], offset + total as u64)?;
+                let n = self.seek_read_logged(&mut buf[total..], offset + total as u64)?;
                 if n == 0 {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::UnexpectedEof,
@@ -171,9 +205,7 @@ impl BlockSource for FileSource {
         let mut scratch = vec![0u8; aligned_len_needed as usize];
         let mut total = 0usize;
         while total < scratch.len() {
-            let n = self
-                .file
-                .seek_read(&mut scratch[total..], aligned_offset + total as u64)?;
+            let n = self.seek_read_logged(&mut scratch[total..], aligned_offset + total as u64)?;
             if n == 0 {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
@@ -201,7 +233,6 @@ impl BlockSource for FileSource {
 
     #[cfg(windows)]
     fn write_at(&self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
-        use std::os::windows::fs::FileExt;
         if !self.writable {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -210,7 +241,7 @@ impl BlockSource for FileSource {
         }
         let mut total = 0usize;
         while total < buf.len() {
-            let n = self.file.seek_write(&buf[total..], offset + total as u64)?;
+            let n = self.seek_write_logged(&buf[total..], offset + total as u64)?;
             if n == 0 {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
@@ -441,5 +472,101 @@ mod tests {
         let mut buf = vec![0u8; 1234];
         src.read_at(50, &mut buf).expect("read");
         assert_eq!(&buf[..], &bytes[50..50 + 1234]);
+    }
+
+    #[cfg(windows)]
+    fn assert_write_case(offset: usize, payload: &[u8], single_write: bool) {
+        const SECTOR: u64 = 4096;
+        let (tf, original) = tempfile_with_pattern(16384);
+        let mut expected = original.clone();
+        expected[offset..offset + payload.len()].copy_from_slice(payload);
+
+        let src = FileSource::open_with_sector(tf.path(), SECTOR).expect("open");
+        src.write_at(offset as u64, payload).expect("write");
+        let actual = std::fs::read(tf.path()).expect("read back");
+
+        assert_eq!(actual, expected, "file bytes differ at offset {offset}");
+        let log = src.io_log.lock().unwrap();
+        let writes: Vec<_> = log
+            .iter()
+            .filter_map(|entry| match entry {
+                IoTrace::Write { offset, len } => Some((*offset, *len)),
+                IoTrace::Read { .. } => None,
+            })
+            .collect();
+        let reads: Vec<_> = log
+            .iter()
+            .filter_map(|entry| match entry {
+                IoTrace::Read { offset, len } => Some((*offset, *len)),
+                IoTrace::Write { .. } => None,
+            })
+            .collect();
+
+        assert!(!writes.is_empty(), "write issued no raw writes");
+        for (raw_offset, raw_len) in &writes {
+            assert_eq!(
+                *raw_offset % SECTOR,
+                0,
+                "raw write offset {raw_offset} is not sector-aligned"
+            );
+            assert_eq!(
+                *raw_len as u64 % SECTOR,
+                0,
+                "raw write length {raw_len} is not sector-aligned"
+            );
+        }
+        for (raw_offset, raw_len) in &reads {
+            assert_eq!(
+                *raw_offset % SECTOR,
+                0,
+                "raw read offset {raw_offset} is not sector-aligned"
+            );
+            assert_eq!(
+                *raw_len as u64 % SECTOR,
+                0,
+                "raw read length {raw_len} is not sector-aligned"
+            );
+        }
+        if single_write {
+            assert_eq!(writes.len(), 1, "aligned write should be one call");
+            assert!(reads.is_empty(), "aligned write should not read first");
+        } else {
+            assert!(!reads.is_empty(), "unaligned write should read first");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_path_aligned_offset_aligned_length() {
+        let payload = vec![0xA5u8; 4096];
+        assert_write_case(4096, &payload, true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_path_misaligned_offset() {
+        let payload = vec![0x5Au8; 4096];
+        assert_write_case(100, &payload, false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_path_misaligned_length() {
+        let payload = vec![0x3Cu8; 1000];
+        assert_write_case(4096, &payload, false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_path_both_misaligned() {
+        let payload = vec![0x77u8; 1234];
+        assert_write_case(50, &payload, false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_path_spanning_two_sectors() {
+        let payload: Vec<u8> = (0..6144).map(|i| (i as u8).wrapping_mul(11)).collect();
+        assert_write_case(2048, &payload, false);
     }
 }
