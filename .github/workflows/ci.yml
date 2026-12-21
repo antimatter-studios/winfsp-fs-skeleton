@@ -75,6 +75,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash templates/test-customize.sh
       - run: bash templates/test-update-winget.sh
+      - run: bash templates/test-release-winfsp-pin.sh
 
   fmt:
     name: rustfmt
