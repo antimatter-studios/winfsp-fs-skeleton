@@ -24,6 +24,14 @@ patch never does.
 
 ### Fixed
 
+- **`customize.sh` rewrites the WinFsp release tag in `build.ps1`'s download
+  URL.** `$WinFspUrl` stayed at `v2.1` regardless of `--winfsp-version`, so a
+  pin from another WinFsp release downloaded an MSI from the wrong tag. The
+  release tag now derives from `--winfsp-version`'s `<major>.<minor>`
+  (`2.2.12345` -> `v2.2`), `--winfsp-tag` overrides it explicitly, and the
+  default pin still downloads from `v2.1`. `templates/README.md` documents the
+  flag and substitution row.
+
 - **Windows raw-device writes are sector-aligned.** `FileSource::write_at`
   passed unaligned offsets and lengths straight to `seek_write`, which
   raw-disk handles reject. Unaligned writes now read-modify-write the
