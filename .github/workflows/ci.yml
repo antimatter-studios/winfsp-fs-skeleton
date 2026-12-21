@@ -74,6 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash templates/test-customize.sh
+      - run: bash templates/test-update-winget.sh
 
   fmt:
     name: rustfmt
