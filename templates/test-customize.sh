@@ -3,10 +3,12 @@
 # the reference consumer, leaves none of the reference values behind and
 # produces an installer whose files exist.
 #
-# Every value passed below is chosen so that no reference value (ext4,
-# ext4-win-driver, ExtFsWatcher, the reference GUIDs and WinFsp pins) is a
-# substring of it: anything of the reference left in the output was missed
-# by a substitution, not reintroduced by one.
+# Every value passed in the first invocation is chosen so that no reference
+# value (ext4, ext4-win-driver, ExtFsWatcher, the reference GUIDs and WinFsp
+# pins) is a substring of it: anything of the reference left in the output
+# was missed by a substitution, not reintroduced by one. The last invocation
+# deliberately uses the default WinFsp pin to check that the default still
+# downloads from the reference release tag.
 #
 # Usage: templates/test-customize.sh   (from anywhere; exits non-zero on failure)
 
@@ -23,6 +25,7 @@ out="$work/out"
 mkdir -p "$out"
 
 repo="antimatter-studios/zfs-win-driver"
+tag="v2.2"
 
 if bash "$HERE/customize.sh" \
     --target "$out" \
@@ -35,6 +38,7 @@ if bash "$HERE/customize.sh" \
     --publisher-name "Acme Corp" \
     --manufacturer "Test Maker" \
     --winfsp-version 9.8.7 \
+    --winfsp-tag "$tag" \
     --winfsp-sha256 0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa \
     --github-repo "$repo" \
     --upgrade-code-msi 11111111-1111-1111-1111-111111111111 \
@@ -101,6 +105,53 @@ for spec in \
     fail "$file does not link $want; it has: $(grep -E 'github\.com' "$out/$file" | head -3 | tr '\n' ' ')"
   fi
 done
+
+# 4. build.ps1 downloads WinFsp from the requested release tag and names
+# the requested MSI version.
+want_url="https://github.com/winfsp/winfsp/releases/download/$tag/\$WinFspMsiName"
+if grep -qF -- "$want_url" "$out/installer/build.ps1"; then
+  ok "installer/build.ps1 downloads WinFsp under $tag"
+else
+  fail "installer/build.ps1 does not download WinFsp under $tag; it has: $(grep -F '$WinFspUrl' "$out/installer/build.ps1" | head -1)"
+fi
+want_msi="winfsp-9.8.7.msi"
+if grep -qF -- "\$WinFspMsiName = '$want_msi'" "$out/installer/build.ps1"; then
+  ok "installer/build.ps1 names $want_msi"
+else
+  fail "installer/build.ps1 does not name $want_msi; it has: $(grep -F '$WinFspMsiName' "$out/installer/build.ps1" | head -1)"
+fi
+
+# 5. With no --winfsp-tag, the default pin still downloads under v2.1.
+default_out="$work/default-out"
+mkdir -p "$default_out"
+if bash "$HERE/customize.sh" \
+    --target "$default_out" \
+    --name zfs-win-driver \
+    --fs-name zfs \
+    --service-name ZettaWatcher \
+    --launcher-class zfs-mount \
+    --file-extension vhd \
+    --publisher-id AcmeCorp \
+    --publisher-name "Acme Corp" \
+    --manufacturer "Test Maker" \
+    --winfsp-version 2.1.25156 \
+    --winfsp-sha256 073a70e00f77423e34bed98b86e600def93393ba5822204fac57a29324db9f7a \
+    --github-repo "$repo" \
+    --upgrade-code-msi 11111111-1111-1111-1111-111111111111 \
+    --upgrade-code-bundle 22222222-2222-2222-2222-222222222222 \
+    >"$work/default-log" 2>&1; then
+  ok "customize.sh exits 0 without --winfsp-tag"
+else
+  fail "customize.sh exits non-zero without --winfsp-tag:"
+  cat "$work/default-log"
+fi
+default_url="https://github.com/winfsp/winfsp/releases/download/v2.1/\$WinFspMsiName"
+if grep -qF -- "$default_url" "$default_out/installer/build.ps1" && \
+   grep -qF -- "\$WinFspMsiName = 'winfsp-2.1.25156.msi'" "$default_out/installer/build.ps1"; then
+  ok "the default pin downloads WinFsp from v2.1 with winfsp-2.1.25156.msi"
+else
+  fail "the default pin does not download from v2.1 with winfsp-2.1.25156.msi; it has: $(grep -E '^\\$WinFsp(MsiName|Url)' "$default_out/installer/build.ps1" | tr '\n' ' ')"
+fi
 
 if (( fails > 0 )); then
   printf '%s: %d check(s) failed\n' "$(basename "$0")" "$fails"
