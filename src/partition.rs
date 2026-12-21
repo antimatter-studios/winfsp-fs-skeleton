@@ -458,6 +458,80 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    const FOUR_KN_MAGIC: &[u8] = b"4KN-MAGIC";
+
+    struct FourKnMagic;
+
+    impl crate::FsBackend for FourKnMagic {
+        const FS_NAME: &'static str = "fourkn";
+        const SERVICE_NAME: &'static str = "FourKnWatcher";
+        const LAUNCHER_SERVICE_CLASS: &'static str = "fourkn-mount";
+        const FILE_EXTENSION: &'static str = "img";
+
+        fn detect(bytes: &[u8]) -> bool {
+            bytes.starts_with(FOUR_KN_MAGIC)
+        }
+    }
+
+    #[test]
+    fn parses_4kn_gpt_and_probes_at_real_byte_offset() {
+        const SECTOR: usize = 4096;
+        const TOTAL_SECTORS: usize = 4096;
+        const PART_START_LBA: u64 = 16;
+        const PART_SECTORS: u64 = 2048;
+
+        let mut img = vec![0u8; SECTOR * TOTAL_SECTORS];
+
+        // Protective MBR in the first 512 bytes of logical sector 0.
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        img[MBR_PART_OFF + 4] = 0xEE;
+
+        // GPT header at LBA 1 of a 4096-byte logical sector.
+        let hdr_off = SECTOR;
+        img[hdr_off..hdr_off + 8].copy_from_slice(GPT_SIG);
+        img[hdr_off + 12..hdr_off + 16].copy_from_slice(&92u32.to_le_bytes());
+        img[hdr_off + 72..hdr_off + 80].copy_from_slice(&2u64.to_le_bytes());
+        img[hdr_off + 80..hdr_off + 84].copy_from_slice(&1u32.to_le_bytes());
+        img[hdr_off + 84..hdr_off + 88].copy_from_slice(&128u32.to_le_bytes());
+
+        // Partition entry array at LBA 2 (byte 8192).
+        let arr_off = 2 * SECTOR;
+        img[arr_off..arr_off + 16].copy_from_slice(&GUID_LINUX_FS);
+        img[arr_off + 32..arr_off + 40].copy_from_slice(&PART_START_LBA.to_le_bytes());
+        img[arr_off + 40..arr_off + 48]
+            .copy_from_slice(&(PART_START_LBA + PART_SECTORS - 1).to_le_bytes());
+
+        // Magic at the partition's real byte offset on the 4Kn disk.
+        let part_byte_offset = PART_START_LBA as usize * SECTOR;
+        img[part_byte_offset..part_byte_offset + FOUR_KN_MAGIC.len()]
+            .copy_from_slice(FOUR_KN_MAGIC);
+
+        let path = tmp_path("gpt_4kn");
+        write_image(&path, &img);
+        let src = FileSource::open_with_sector(&path, 4096).unwrap();
+        let parts = list_from_source(&src).unwrap();
+        let mut magic = [0u8; FOUR_KN_MAGIC.len()];
+        src.read_at(part_byte_offset as u64, &mut magic).unwrap();
+        let detected = crate::probe::detect_at::<FourKnMagic, _>(&src, part_byte_offset as u64);
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(parts.len(), 1, "got {parts:?}");
+        assert_eq!(
+            parts[0].start_lba * 4096,
+            part_byte_offset as u64,
+            "start LBA {0} on a 4Kn disk is not byte offset {1}",
+            parts[0].start_lba,
+            part_byte_offset
+        );
+        assert_eq!(parts[0].num_sectors, PART_SECTORS);
+        assert_eq!(&magic, FOUR_KN_MAGIC);
+        assert!(
+            detected,
+            "magic at the partition's real byte offset was not detected"
+        );
+    }
+
     #[test]
     fn unknown_gpt_guid_falls_back_to_hex() {
         let g = [
