@@ -17,10 +17,11 @@ to see what's a parameter and what's structural.
 | `templates/installer/build.ps1` | `installer/build.ps1` |
 | `templates/installer/Mount-Fs.ps1` | `installer/Mount-<Fs>.ps1` |
 | `templates/installer/update-winfsp-pin.sh` | `installer/update-winfsp-pin.sh` |
+| `templates/installer/update-winget.sh` | `installer/update-winget.sh` |
 | `templates/release.yml` | `.github/workflows/release.yml` |
-| `templates/winget/installer.yaml` | `winget/v<X.Y.Z>/<Publisher>.<Package>.installer.yaml` |
-| `templates/winget/locale.en-US.yaml` | `winget/v<X.Y.Z>/<Publisher>.<Package>.locale.en-US.yaml` |
-| `templates/winget/version.yaml` | `winget/v<X.Y.Z>/<Publisher>.<Package>.yaml` |
+| `templates/winget/installer.yaml` | `winget/installer.yaml` placeholder seed; the release helper writes `winget/v<X.Y.Z>/<Publisher>.<Package>.installer.yaml` |
+| `templates/winget/locale.en-US.yaml` | `winget/locale.en-US.yaml` placeholder seed; the release helper writes `winget/v<X.Y.Z>/<Publisher>.<Package>.locale.en-US.yaml` |
+| `templates/winget/version.yaml` | `winget/version.yaml` placeholder seed; the release helper writes `winget/v<X.Y.Z>/<Publisher>.<Package>.yaml` |
 
 ## Scripted onboarding
 
@@ -68,6 +69,11 @@ multiple files; a single sed pass over the copied tree handles it.
 | GitHub repo URL | `antimatter-studios/ext4-win-driver` | Product.wxs `AboutUrl`, Bundle.wxs, release.yml `gh release upload` |
 | GitHub owner | `antimatter-studios` | winget `PublisherUrl`; the owner half of the repo slug |
 | winget package id | `AntimatterStudios.ext4-win-driver` | all three winget yamls |
+| winget release version | `@@WINGET_VERSION@@` | `PackageVersion` and `InstallerUrl` filenames; filled by `installer/update-winget.sh --tag` |
+| winget release date | `@@WINGET_RELEASE_DATE@@` | `ReleaseDate`; filled by the helper (`--date` or UTC today) |
+| winget release tag | `@@WINGET_TAG@@` | `InstallerUrl` release tag; filled by the helper from `--tag` |
+| winget arm64 Setup.exe SHA256 | `@@WINGET_SHA256_ARM64@@` | arm64 `InstallerSha256`; computed by the helper from the built `*-arm64-Setup.exe` |
+| winget x64 Setup.exe SHA256 | `@@WINGET_SHA256_X64@@` | x64 `InstallerSha256`; computed by the helper from the built `*-x64-Setup.exe` |
 | WinFsp redist version | `2.1.25156` | build.ps1's `WinFspVersion` pin |
 | WinFsp redist SHA256 | hex | build.ps1's `WinFspSha256` pin |
 
@@ -85,6 +91,43 @@ months later. The templates here are deliberately **the same files as
 the reference consumer ships** -- the only "magic" is that you're
 told which strings to replace, and you can verify the result against a
 known-good binary install.
+
+## Per-release winget manifests
+
+`customize.sh` copies the winget YAML files as placeholder seeds in
+`winget/`. It substitutes the package identity, publisher, URLs and prose
+but leaves `@@WINGET_VERSION@@`, `@@WINGET_RELEASE_DATE@@`,
+`@@WINGET_TAG@@`, `@@WINGET_SHA256_ARM64@@` and
+`@@WINGET_SHA256_X64@@` in place, so those files deliberately cannot
+pass `winget validate` until a release fills them.
+
+After a release has built both Setup.exe files (in `dist/` by default),
+run the helper from the consumer repo:
+
+```sh
+./installer/update-winget.sh --tag v1.2.3 --dist dist
+```
+
+It derives `PackageVersion` from the tag (without the leading `v`), sets
+`ReleaseDate` to today in UTC (or `--date YYYY-MM-DD`), reads the GitHub
+owner/repo from the locale file's `PackageUrl`, builds both `InstallerUrl`
+values from the tag and built asset names, and computes `InstallerSha256`
+from the built `*-x64-Setup.exe` and `*-arm64-Setup.exe`. It writes all
+three manifests to `winget/v<X.Y.Z>/<PackageIdentifier>.installer.yaml`,
+`winget/v<X.Y.Z>/<PackageIdentifier>.locale.en-US.yaml` and
+`winget/v<X.Y.Z>/<PackageIdentifier>.yaml` (the layout the file map
+above names), with no reference release values or placeholders left.
+
+Pass `--setup-x64 PATH --setup-arm64 PATH` instead of `--dist DIR` to
+name the built files explicitly, or `--out DIR` / `--source DIR` to
+override the output and placeholder directories. `templates/release.yml`
+runs the helper in a `winget` job after both architecture builds and
+uploads the generated `winget/v*/` tree as the `winget-manifests`
+workflow artefact. Where `winget` is installed,
+`winget validate --manifest winget/v<X.Y.Z>` checks the result;
+`templates/test-update-winget.sh` exercises the helper with fake built
+Setup.exe files and checks the layout, release values, URLs, hashes and
+(optionally) PyYAML parsing.
 
 ## Keeping the skeleton in sync
 
