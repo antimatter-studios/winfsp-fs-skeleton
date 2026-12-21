@@ -22,6 +22,13 @@ patch never does.
 
 ### Fixed
 
+- **Windows raw-device writes are sector-aligned.** `FileSource::write_at`
+  passed unaligned offsets and lengths straight to `seek_write`, which
+  raw-disk handles reject. Unaligned writes now read-modify-write the
+  surrounding sectors in a scratch buffer, preserve the bytes outside
+  the requested range, clamp the rounded tail to the source size, and
+  keep a single aligned write fast path for aligned ranges.
+
 - **Partition parsing and probing use the source's logical sector
   size.** GPT header, entry array, MBR and EBR reads assumed 512-byte
   sectors, so a 4Kn disk was probed at the wrong offset and never
