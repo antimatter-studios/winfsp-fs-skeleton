@@ -15,6 +15,7 @@ to see what's a parameter and what's structural.
 | `templates/installer/Bundle.wxs` | `installer/Bundle.wxs` |
 | `templates/installer/Product.wxs` | `installer/Product.wxs` |
 | `templates/installer/build.ps1` | `installer/build.ps1` |
+| `templates/installer/check-winfsp-pin.ps1` | `installer/check-winfsp-pin.ps1` |
 | `templates/installer/Mount-Fs.ps1` | `installer/Mount-<Fs>.ps1` |
 | `templates/installer/update-winfsp-pin.sh` | `installer/update-winfsp-pin.sh` |
 | `templates/installer/update-winget.sh` | `installer/update-winget.sh` |
@@ -83,6 +84,17 @@ multiple files; a single sed pass over the copied tree handles it.
 | WinFsp redist version | `2.1.25156` | build.ps1's `WinFspVersion` pin |
 | WinFsp release tag | `v2.1` | build.ps1's `$WinFspUrl` release tag; derived from `--winfsp-version`'s `<major>.<minor>` unless `--winfsp-tag` overrides |
 | WinFsp redist SHA256 | hex | build.ps1's `WinFspSha256` pin |
+
+## WinFsp SHA256 pin
+
+`installer/build.ps1` refuses to build when `$WinFspSha256` is empty.
+Local development may pass `-AllowUnverifiedWinFsp` to skip verification
+explicitly; release builds never pass it. `templates/release.yml` runs
+`installer/check-winfsp-pin.ps1` before building or uploading and fails
+with a message naming `$WinFspSha256` and
+`installer/update-winfsp-pin.sh`. Run
+`installer/update-winfsp-pin.sh --apply` to refresh and set the pin from
+the latest WinFsp release.
 
 > **Generate fresh GUIDs per consumer.** Reusing `UpgradeCode` across
 > products breaks Windows' major-upgrade detection (a `winget upgrade`
