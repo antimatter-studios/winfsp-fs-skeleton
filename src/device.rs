@@ -68,9 +68,10 @@ pub struct FileSource {
     /// Required IO alignment in bytes. `1` for regular files (no
     /// constraint); for raw Windows devices we set it to the device's
     /// physical sector size (512 on classic drives, 4096 on advanced
-    /// format / 4Kn). Read paths round down/up to this granularity
-    /// because Windows raw-disk handles reject `ReadFile` calls
-    /// whose offset or length isn't a multiple of the sector size.
+    /// format / 4Kn). Read and write paths round down/up to this
+    /// granularity because Windows raw-disk handles reject `ReadFile`
+    /// and `WriteFile` calls whose offset or length isn't a multiple
+    /// of the sector size.
     sector: u64,
     #[cfg(all(test, windows))]
     io_log: std::sync::Mutex<Vec<IoTrace>>,
@@ -239,9 +240,58 @@ impl BlockSource for FileSource {
                 "FileSource opened read-only",
             ));
         }
+        if buf.is_empty() {
+            return Ok(());
+        }
+
+        // Fast path: regular files (sector == 1) or raw-device writes
+        // that already cover whole sectors. One aligned write, no
+        // read-modify-write.
+        let aligned_offset = offset & !(self.sector - 1);
+        let end = offset + buf.len() as u64;
+        let aligned_end = (end + self.sector - 1) & !(self.sector - 1);
+        if self.sector == 1 || (aligned_offset == offset && aligned_end == end) {
+            let mut total = 0usize;
+            while total < buf.len() {
+                let n = self.seek_write_logged(&buf[total..], offset + total as u64)?;
+                if n == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "short write",
+                    ));
+                }
+                total += n;
+            }
+            return Ok(());
+        }
+
+        // Slow path: raw-device write that isn't sector-aligned. Round
+        // offset down + length up to the sector size, read the existing
+        // bytes into a scratch buffer, overlay the requested range, and
+        // write the whole aligned span back. Clamp the tail to the
+        // source's size so rounding up never writes past the end.
+        let write_end = if end <= self.size {
+            aligned_end.min(self.size)
+        } else {
+            aligned_end
+        };
+        let mut scratch = vec![0u8; (write_end - aligned_offset) as usize];
         let mut total = 0usize;
-        while total < buf.len() {
-            let n = self.seek_write_logged(&buf[total..], offset + total as u64)?;
+        while total < scratch.len() {
+            let n = self.seek_read_logged(&mut scratch[total..], aligned_offset + total as u64)?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "short read",
+                ));
+            }
+            total += n;
+        }
+        let copy_start = (offset - aligned_offset) as usize;
+        scratch[copy_start..copy_start + buf.len()].copy_from_slice(buf);
+        let mut total = 0usize;
+        while total < scratch.len() {
+            let n = self.seek_write_logged(&scratch[total..], aligned_offset + total as u64)?;
             if n == 0 {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
