@@ -11,7 +11,11 @@
   Stage 2 needs the WinFsp redistributable MSI in `installer\redist\`.
   If it's missing the script downloads it from the WinFsp GitHub release
   pinned by $WinFspVersion / $WinFspUrl below and verifies SHA256 against
-  $WinFspSha256 (sourced from WinFsp's release notes).
+  $WinFspSha256 (sourced from WinFsp's release notes; refresh the pin
+  with `installer\update-winfsp-pin.sh --apply`). An empty
+  $WinFspSha256 fails the build by default. Local development may pass
+  -AllowUnverifiedWinFsp to skip verification explicitly; release
+  builds never pass it.
 
   By default both artefacts are produced. Pass -MsiOnly to skip the
   bundle stage (e.g. for SCCM/Intune deployments that push WinFsp
@@ -36,6 +40,11 @@
 
 .PARAMETER MsiOnly
   Skip the Burn bundle stage; produce only the MSI.
+
+.PARAMETER AllowUnverifiedWinFsp
+  Explicit local-development opt-in that lets the build proceed with an
+  empty $WinFspSha256 and skip WinFsp MSI integrity verification. Never
+  pass this in a release build.
 
 .PARAMETER Arch
   Target architecture for the MSI + bundle. Must match the embedded
@@ -68,6 +77,9 @@ param(
     [switch]$MsiOnly,
 
     [Parameter()]
+    [switch]$AllowUnverifiedWinFsp,
+
+    [Parameter()]
     [ValidateSet('x64','arm64')]
     [string]$Arch = 'x64'
 )
@@ -84,13 +96,18 @@ $ErrorActionPreference = 'Stop'
 #      https://github.com/winfsp/winfsp/releases.
 #   3. Update $WinFspSha256 -- copy from the release notes' "SHA256" block.
 #
-# Leaving $WinFspSha256 empty disables verification (DEV ONLY -- never ship
-# a bundle built that way; CI must hard-fail on empty).
+# $WinFspSha256 must be non-empty: an empty pin fails the build by default.
+# Local development may pass -AllowUnverifiedWinFsp to skip verification
+# explicitly; release builds never pass it.
 # ----------------------------------------------------------------------------
 $WinFspVersion = '2.1.25156'
 $WinFspMsiName = 'winfsp-2.1.25156.msi'
 $WinFspUrl     = "https://github.com/winfsp/winfsp/releases/download/v2.1/$WinFspMsiName"
 $WinFspSha256  = '073a70e00f77423e34bed98b86e600def93393ba5822204fac57a29324db9f7a'
+
+if ([string]::IsNullOrWhiteSpace($WinFspSha256) -and -not $AllowUnverifiedWinFsp) {
+    throw '$WinFspSha256 is empty in installer/build.ps1; run installer/update-winfsp-pin.sh to set the WinFsp SHA256 pin, or pass -AllowUnverifiedWinFsp for a local development build.'
+}
 
 # ----------------------------------------------------------------------------
 # Resolve paths. Script can be invoked from anywhere -- anchor to its dir.
@@ -245,7 +262,7 @@ if (-not (Test-Path $winFspMsi)) {
 }
 
 # SHA256 verification -- refuse to ship an unverified bundle.
-if ($WinFspSha256) {
+if (-not [string]::IsNullOrWhiteSpace($WinFspSha256)) {
     $actual = (Get-FileHash -Algorithm SHA256 $winFspMsi).Hash.ToLowerInvariant()
     $expected = $WinFspSha256.ToLowerInvariant()
     if ($actual -ne $expected) {
@@ -254,7 +271,7 @@ if ($WinFspSha256) {
     }
     Write-Host "WinFsp SHA256 verified."
 } else {
-    Write-Warning "WinFspSha256 is empty -- bundle will be built without integrity check. DO NOT RELEASE."
+    Write-Warning "WinFspSha256 is empty and -AllowUnverifiedWinFsp was passed -- bundle will be built without integrity check. Local development only; DO NOT RELEASE."
 }
 
 Push-Location $scriptDir

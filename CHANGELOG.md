@@ -24,6 +24,15 @@ patch never does.
 
 ### Fixed
 
+- **An empty WinFsp SHA256 pin fails the bundle build and release
+  workflow.** `installer/build.ps1` now throws when `$WinFspSha256` is
+  empty unless `-AllowUnverifiedWinFsp` is passed explicitly for local
+  development, and the release workflow runs
+  `installer/check-winfsp-pin.ps1` before building or uploading. Its
+  failure message names `$WinFspSha256` and
+  `installer/update-winfsp-pin.sh --apply`; `templates/README.md` and the
+  `build.ps1` header document the enforced behavior.
+
 - **`customize.sh` rewrites the WinFsp release tag in `build.ps1`'s download
   URL.** `$WinFspUrl` stayed at `v2.1` regardless of `--winfsp-version`, so a
   pin from another WinFsp release downloaded an MSI from the wrong tag. The

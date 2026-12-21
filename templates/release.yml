@@ -50,6 +50,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: verify WinFsp SHA256 pin
+        shell: pwsh
+        run: |
+          installer\check-winfsp-pin.ps1
+
       - name: install Rust + gnullvm target
         shell: pwsh
         run: |
