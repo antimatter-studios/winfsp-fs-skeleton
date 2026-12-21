@@ -39,9 +39,15 @@ If you'd rather not do the copy + sed dance by hand, run
   --publisher-name "Antimatter Studios" \
   --manufacturer "Your Name" \
   --winfsp-version 2.1.25156 \
+  --winfsp-tag v2.1 \
   --winfsp-sha256 0123abcd... \
   --target /path/to/new-consumer-repo
 ```
+
+The WinFsp release tag in `build.ps1`'s `$WinFspUrl` is derived from
+`--winfsp-version`'s `<major>.<minor>` (`2.1.25156` -> `v2.1`) unless
+`--winfsp-tag` overrides it, for example when a release tag does not
+follow that scheme.
 
 The target must exist and be empty (or contain only `.git/`). Fresh
 GUIDs for `MSI UpgradeCode` + `Bundle UpgradeCode` are generated via
@@ -75,6 +81,7 @@ multiple files; a single sed pass over the copied tree handles it.
 | winget arm64 Setup.exe SHA256 | `@@WINGET_SHA256_ARM64@@` | arm64 `InstallerSha256`; computed by the helper from the built `*-arm64-Setup.exe` |
 | winget x64 Setup.exe SHA256 | `@@WINGET_SHA256_X64@@` | x64 `InstallerSha256`; computed by the helper from the built `*-x64-Setup.exe` |
 | WinFsp redist version | `2.1.25156` | build.ps1's `WinFspVersion` pin |
+| WinFsp release tag | `v2.1` | build.ps1's `$WinFspUrl` release tag; derived from `--winfsp-version`'s `<major>.<minor>` unless `--winfsp-tag` overrides |
 | WinFsp redist SHA256 | hex | build.ps1's `WinFspSha256` pin |
 
 > **Generate fresh GUIDs per consumer.** Reusing `UpgradeCode` across

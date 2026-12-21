@@ -38,6 +38,8 @@ Optional:
                             "<publisher-id>/<name>".
   --winget-id ID            winget package id. Defaults to
                             "<publisher-id>.<name>".
+  --winfsp-tag TAG          WinFsp GitHub release tag (e.g. v2.1). Defaults to
+                            v<major>.<minor> from --winfsp-version.
   --upgrade-code-msi GUID   MSI UpgradeCode. Generated with uuidgen if absent.
   --upgrade-code-bundle GUID
                             Bundle UpgradeCode. Generated with uuidgen if absent.
@@ -60,6 +62,7 @@ PUBLISHER_ID=""
 PUBLISHER_NAME=""
 MANUFACTURER=""
 WINFSP_VERSION=""
+WINFSP_TAG=""
 WINFSP_SHA256=""
 TARGET=""
 VERB_DISPLAY_NAME=""
@@ -79,6 +82,7 @@ while [[ $# -gt 0 ]]; do
     --publisher-name) PUBLISHER_NAME="$2"; shift 2 ;;
     --manufacturer) MANUFACTURER="$2"; shift 2 ;;
     --winfsp-version) WINFSP_VERSION="$2"; shift 2 ;;
+    --winfsp-tag) WINFSP_TAG="$2"; shift 2 ;;
     --winfsp-sha256) WINFSP_SHA256="$2"; shift 2 ;;
     --target) TARGET="$2"; shift 2 ;;
     --verb-display-name) VERB_DISPLAY_NAME="$2"; shift 2 ;;
@@ -115,6 +119,17 @@ require --winfsp-sha256 "$WINFSP_SHA256"
 [[ -z "$VERB_DISPLAY_NAME" ]] && VERB_DISPLAY_NAME="Mount as ${FS_NAME}"
 [[ -z "$GITHUB_REPO" ]] && GITHUB_REPO="${PUBLISHER_ID}/${NAME}"
 [[ -z "$WINGET_ID" ]] && WINGET_ID="${PUBLISHER_ID}.${NAME}"
+
+# Derive the WinFsp release tag from the version's major.minor
+# (2.1.25156 -> v2.1) unless --winfsp-tag overrides it.
+if [[ -z "$WINFSP_TAG" ]]; then
+  if [[ "$WINFSP_VERSION" =~ ^([0-9]+\.[0-9]+)(\.|$) ]]; then
+    WINFSP_TAG="v${BASH_REMATCH[1]}"
+  else
+    echo "cannot derive --winfsp-tag from --winfsp-version '$WINFSP_VERSION'; pass --winfsp-tag" >&2
+    exit 2
+  fi
+fi
 
 gen_guid() {
   if command -v uuidgen >/dev/null 2>&1; then
@@ -215,6 +230,9 @@ declare -a REPLACEMENTS=(
   # WinFsp redist version + sha256 pins. The version literal also catches
   # the bundled MSI filename (winfsp-<version>.msi) in build.ps1.
   "2.1.25156|${WINFSP_VERSION}"
+  # WinFsp GitHub release tag in build.ps1's $WinFspUrl (derived from
+  # --winfsp-version's major.minor unless --winfsp-tag overrides it).
+  "releases/download/v2.1|releases/download/${WINFSP_TAG}"
   "073a70e00f77423e34bed98b86e600def93393ba5822204fac57a29324db9f7a|${WINFSP_SHA256}"
 )
 
@@ -284,6 +302,7 @@ substitutions applied:
   github repo          = ${GITHUB_REPO}
   winget id            = ${WINGET_ID}
   winfsp version       = ${WINFSP_VERSION}
+  winfsp tag           = ${WINFSP_TAG}
   winfsp sha256        = ${WINFSP_SHA256}
   MSI UpgradeCode      = ${UPGRADE_CODE_MSI}
   Bundle UpgradeCode   = ${UPGRADE_CODE_BUNDLE}
