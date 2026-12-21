@@ -29,6 +29,13 @@ pub trait BlockSource: Send + Sync {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()>;
     fn size(&self) -> u64;
 
+    /// Logical sector size in bytes used to interpret MBR/GPT LBAs.
+    /// Defaults to 512, the fallback for regular-file images; raw
+    /// devices override this with their detected logical sector size.
+    fn sector_size(&self) -> u64 {
+        512
+    }
+
     /// Write `buf` at `offset`. Default = NotConnected so a RW callback
     /// fed a read-only `BlockSource` fails fast instead of corrupting.
     fn write_at(&self, _offset: u64, _buf: &[u8]) -> std::io::Result<()> {
@@ -109,6 +116,14 @@ impl FileSource {
 impl BlockSource for FileSource {
     fn size(&self) -> u64 {
         self.size
+    }
+
+    fn sector_size(&self) -> u64 {
+        if self.sector > 1 {
+            self.sector
+        } else {
+            512
+        }
     }
 
     #[cfg(unix)]

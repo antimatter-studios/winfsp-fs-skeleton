@@ -5,9 +5,11 @@
 //! `parts` subcommand and (later) by the partition selector when mounting
 //! a whole-disk image / `\\.\PhysicalDriveN`.
 //!
-//! Sector size is fixed at 512 here. Real 4Kn drives need detection
-//! (Windows: `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX`). That lands together with
-//! the Win32 raw-device `BlockDevice` impl.
+//! The logical sector size comes from [`BlockSource::sector_size`]: 512
+//! for regular-file images (and the default), or the detected value
+//! (`IOCTL_DISK_GET_DRIVE_GEOMETRY_EX` on Windows) for a 4Kn device.
+//! Every MBR, GPT header, GPT entry array and EBR read is at
+//! `lba * sector_size`.
 
 use crate::device::{BlockSource, FileSource};
 use anyhow::{bail, Context, Result};
@@ -21,10 +23,14 @@ const GPT_SIG: &[u8] = b"EFI PART";
 /// One partition entry, normalised across MBR and GPT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Partition {
-    /// First LBA of the partition (sector index, sector size = 512).
+    /// First LBA of the partition (logical sector index; multiply by
+    /// `sector_size` for its byte offset).
     pub start_lba: u64,
-    /// Length in sectors.
+    /// Length in logical sectors.
     pub num_sectors: u64,
+    /// Logical sector size in bytes the partition was parsed under
+    /// (512 for regular-file images, 4096 on a 4Kn device).
+    pub sector_size: u64,
     /// Short human-readable kind: `GPT:linux`, `GPT:efi`, `GPT:msbasic`,
     /// `GPT:swap`, `GPT:<hex-guid>`, `MBR:0x83` etc.
     pub kind: String,
@@ -42,6 +48,10 @@ pub fn list(path: &Path) -> Result<Vec<Partition>> {
 /// Parse the partition table from any [`BlockSource`]. Detects GPT (via
 /// 0xEE protective MBR entry) and falls back to plain MBR.
 pub fn list_from_source(src: &dyn BlockSource) -> Result<Vec<Partition>> {
+    let sector_size = src.sector_size();
+    if sector_size == 0 || !sector_size.is_power_of_two() {
+        bail!("implausible logical sector size: {sector_size}");
+    }
     let mut mbr = [0u8; 512];
     src.read_at(0, &mut mbr).context("reading MBR sector")?;
 
@@ -50,11 +60,11 @@ pub fn list_from_source(src: &dyn BlockSource) -> Result<Vec<Partition>> {
     }
 
     if has_gpt_protective(&mbr) {
-        parse_gpt(src).context("parsing GPT")
+        parse_gpt(src, sector_size).context("parsing GPT")
     } else {
         let mut out = Vec::new();
         let mut extended = Vec::new();
-        for p in parse_mbr(&mbr) {
+        for p in parse_mbr(&mbr, sector_size) {
             if is_extended(&p.kind) {
                 extended.push(p);
             } else {
@@ -62,7 +72,7 @@ pub fn list_from_source(src: &dyn BlockSource) -> Result<Vec<Partition>> {
             }
         }
         for ext in &extended {
-            walk_ebr_chain(src, ext, &mut out);
+            walk_ebr_chain(src, sector_size, ext, &mut out);
         }
         Ok(out)
     }
@@ -90,20 +100,25 @@ fn is_extended(kind: &str) -> bool {
 /// the primaries still come through — at an unreadable EBR, a missing
 /// boot signature, a link outside the extended partition, an EBR already
 /// visited, or after [`MAX_LOGICALS`] hops.
-fn walk_ebr_chain(src: &dyn BlockSource, ext: &Partition, out: &mut Vec<Partition>) {
+fn walk_ebr_chain(
+    src: &dyn BlockSource,
+    sector_size: u64,
+    ext: &Partition,
+    out: &mut Vec<Partition>,
+) {
     let ext_end = ext.start_lba + ext.num_sectors;
     let mut visited = Vec::new();
     let mut ebr_lba = ext.start_lba;
     while visited.len() < MAX_LOGICALS && !visited.contains(&ebr_lba) {
         visited.push(ebr_lba);
         let mut ebr = [0u8; 512];
-        if src.read_at(ebr_lba * SECTOR, &mut ebr).is_err()
+        if src.read_at(ebr_lba * sector_size, &mut ebr).is_err()
             || ebr[MBR_SIG_OFF] != 0x55
             || ebr[MBR_SIG_OFF + 1] != 0xAA
         {
             return;
         }
-        let slots = parse_mbr(&ebr);
+        let slots = parse_mbr(&ebr, sector_size);
         let mut next = None;
         for slot in slots.into_iter().take(2) {
             if is_extended(&slot.kind) {
@@ -134,7 +149,7 @@ fn has_gpt_protective(mbr: &[u8; 512]) -> bool {
     false
 }
 
-fn parse_mbr(mbr: &[u8; 512]) -> Vec<Partition> {
+fn parse_mbr(mbr: &[u8; 512], sector_size: u64) -> Vec<Partition> {
     let mut out = Vec::new();
     for i in 0..4 {
         let off = MBR_PART_OFF + i * 16;
@@ -147,6 +162,7 @@ fn parse_mbr(mbr: &[u8; 512]) -> Vec<Partition> {
         out.push(Partition {
             start_lba: lba,
             num_sectors: len,
+            sector_size,
             kind: format!("MBR:0x{kind_byte:02x}"),
             name: None,
         });
@@ -154,9 +170,9 @@ fn parse_mbr(mbr: &[u8; 512]) -> Vec<Partition> {
     out
 }
 
-fn parse_gpt(src: &dyn BlockSource) -> Result<Vec<Partition>> {
+fn parse_gpt(src: &dyn BlockSource, sector_size: u64) -> Result<Vec<Partition>> {
     let mut hdr = [0u8; 512];
-    src.read_at(SECTOR, &mut hdr)
+    src.read_at(sector_size, &mut hdr)
         .context("reading GPT header sector")?;
     if &hdr[0..8] != GPT_SIG {
         bail!("GPT header signature missing (expected \"EFI PART\")");
@@ -177,7 +193,7 @@ fn parse_gpt(src: &dyn BlockSource) -> Result<Vec<Partition>> {
 
     let total = n_entries as usize * entry_size;
     let mut buf = vec![0u8; total];
-    src.read_at(part_array_lba * SECTOR, &mut buf)
+    src.read_at(part_array_lba * sector_size, &mut buf)
         .context("reading GPT entries")?;
 
     let mut out = Vec::new();
@@ -196,6 +212,7 @@ fn parse_gpt(src: &dyn BlockSource) -> Result<Vec<Partition>> {
         out.push(Partition {
             start_lba: start,
             num_sectors: end - start + 1,
+            sector_size,
             kind: classify_gpt_guid(&type_guid),
             name: if name.is_empty() { None } else { Some(name) },
         });

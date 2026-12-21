@@ -212,9 +212,10 @@ Two paths fire on `DBT_DEVICEARRIVAL`:
    entries (446-509). If any entry has type `0xEE`, it's a GPT
    protective MBR and the walker switches to parsing the GPT header
    at LBA 1; otherwise it returns the MBR entries as-is. The watcher
-   then probes each partition at `start_lba * 512` (sector size is
-   fixed at 512) and spawns `mount --part N` for hits, with `N`
-   1-indexed in MBR slot order.
+   then probes each partition at `start_lba * sector_size` (the
+   source's logical sector size: 512 for regular files, 4096 on a 4Kn
+   device) and spawns `mount --part N` for hits, with `N` 1-indexed in
+   MBR slot order.
 
 Either way the probe reads the first `PROBE_BYTES` of the partition
 (4 KiB unless the backend declares more), rounded up to whole 4 KiB
@@ -222,7 +223,7 @@ sectors, and hands them to `detect`.
 
 So a partitioned smoke-test needs three things on disk: the `0x55
 0xAA` signature, at least one valid MBR entry, and the magic placed
-at that entry's `start_lba * 512`.
+at that entry's `start_lba * sector_size` (512 for a 512-byte image).
 
 #### MBR layout, just the bytes that matter
 
@@ -279,7 +280,7 @@ a real on-disk format. [`FileSource`](src/device.rs) is what you'll
 hand it -- it handles the sector-aligned-read dance Windows raw-disk
 handles require for `\\?\STORAGE#Disk#...` paths. For a partitioned
 mount, offset all FS reads by `partition::list(disk)[part-1].start_lba
-* 512`.
+* partition::list(disk)[part-1].sector_size`.
 
 ### 5. Ship
 
