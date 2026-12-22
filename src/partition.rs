@@ -193,7 +193,13 @@ fn parse_gpt(src: &dyn BlockSource, sector_size: u64) -> Result<Vec<Partition>> 
 
     let total = n_entries as usize * entry_size;
     let mut buf = vec![0u8; total];
-    src.read_at(part_array_lba * sector_size, &mut buf)
+    let array_off = part_array_lba
+        .checked_mul(sector_size)
+        .filter(|off| off.checked_add(total as u64).is_some())
+        .with_context(|| {
+            format!("GPT entry array at LBA {part_array_lba} is past u64::MAX bytes")
+        })?;
+    src.read_at(array_off, &mut buf)
         .context("reading GPT entries")?;
 
     let mut out = Vec::new();
@@ -205,13 +211,15 @@ fn parse_gpt(src: &dyn BlockSource, sector_size: u64) -> Result<Vec<Partition>> 
         }
         let start = u64::from_le_bytes(e[32..40].try_into().unwrap());
         let end = u64::from_le_bytes(e[40..48].try_into().unwrap());
-        if end < start {
+        // An entry that ends before it starts, or spans all 2^64 LBAs, has
+        // no sector count: the entry is corrupt.
+        let Some(num_sectors) = end.checked_sub(start).and_then(|n| n.checked_add(1)) else {
             continue;
-        }
+        };
         let name = decode_utf16le(&e[56..128]);
         out.push(Partition {
             start_lba: start,
-            num_sectors: end - start + 1,
+            num_sectors,
             sector_size,
             kind: classify_gpt_guid(&type_guid),
             name: if name.is_empty() { None } else { Some(name) },
