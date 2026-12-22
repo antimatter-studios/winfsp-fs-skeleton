@@ -8,6 +8,12 @@ patch never does.
 
 ### Changed
 
+- **Breaking: `service::run` returns an error in a build that has no
+  service.** Without the `service` feature, or on a target other than Windows,
+  it printed a diagnostic and returned `Ok(())`, so the process exited 0 with
+  nothing mounted. The error names what the build is missing. The signature is
+  unchanged; a driver that returns the result from `main` now exits non-zero.
+
 - **The winget template declares GPL-3.0-or-later**, the skeleton's own
   licence, so a driver made from it no longer publishes GPL-3.0 only.
 

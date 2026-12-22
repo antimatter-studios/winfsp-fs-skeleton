@@ -61,18 +61,20 @@ pub fn run<B: FsBackend>() -> Result<()> {
     imp::run()
 }
 
+/// A build with no service has nothing to run, so it says what it is
+/// missing and fails: returning `Ok` would exit 0 without mounting.
 #[cfg(not(all(target_os = "windows", feature = "service")))]
 pub fn run<B: FsBackend>() -> Result<()> {
-    eprintln!(
-        "[{fs}] service is unavailable in this build. Reasons:\n  \
-         - target is not Windows ({os})\n  \
-         - `service` feature is not enabled (feature = {feat})\n\
-         Rebuild on a Windows host with --features mount,service to enable.",
+    let missing = if cfg!(feature = "service") {
+        "the target is not Windows"
+    } else {
+        "the `service` feature is not enabled"
+    };
+    anyhow::bail!(
+        "[{fs}] service is unavailable in this build: {missing}. \
+         Rebuild for Windows with --features mount,service to enable it.",
         fs = B::FS_NAME,
-        os = std::env::consts::OS,
-        feat = cfg!(feature = "service"),
-    );
-    Ok(())
+    )
 }
 
 #[cfg(all(target_os = "windows", feature = "service"))]
