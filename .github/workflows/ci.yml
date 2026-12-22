@@ -76,6 +76,7 @@ jobs:
       - run: bash templates/test-customize.sh
       - run: bash templates/test-update-winget.sh
       - run: bash templates/test-release-winfsp-pin.sh
+      - run: bash scripts/test-ci-concurrency.sh
 
   fmt:
     name: rustfmt
