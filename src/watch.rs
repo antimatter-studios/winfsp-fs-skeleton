@@ -476,3 +476,33 @@ mod imp {
         }
     }
 }
+
+#[cfg(all(test, not(target_os = "windows")))]
+mod stub_tests {
+    use crate::FsBackend;
+
+    struct StubFs;
+    impl FsBackend for StubFs {
+        const FS_NAME: &'static str = "stubfs";
+        const SERVICE_NAME: &'static str = "StubFsWatcher";
+        const LAUNCHER_SERVICE_CLASS: &'static str = "stubfs-mount";
+        const FILE_EXTENSION: &'static str = "img";
+
+        fn detect(_bytes: &[u8]) -> bool {
+            false
+        }
+    }
+
+    /// A build with no watcher must not report that it ran one: the
+    /// caller's exit status is all a script can see.
+    #[test]
+    fn a_target_without_the_watcher_returns_an_error_naming_it() {
+        let message = match super::run::<StubFs>() {
+            Ok(()) => panic!("the watch stub reported success"),
+            Err(e) => e.to_string(),
+        };
+        assert!(message.contains("stubfs"), "{message}");
+        assert!(message.contains("the target is not Windows"), "{message}");
+        assert!(message.contains(std::env::consts::OS), "{message}");
+    }
+}
