@@ -17,6 +17,11 @@ patch never does.
 - **The winget template declares GPL-3.0-or-later**, the skeleton's own
   licence, so a driver made from it no longer publishes GPL-3.0 only.
 
+- **Breaking: `watch::run` returns an error on a target other than Windows.**
+  It printed a diagnostic and returned `Ok(())`, so the process exited 0 having
+  watched nothing. The error names the target. The signature is unchanged; a
+  driver that returns the result from `main` now exits non-zero.
+
 
 ### Added
 
