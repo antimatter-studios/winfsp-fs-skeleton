@@ -761,3 +761,37 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 }
+
+#[cfg(all(test, not(all(target_os = "windows", feature = "service"))))]
+mod stub_tests {
+    use crate::FsBackend;
+
+    struct StubFs;
+    impl FsBackend for StubFs {
+        const FS_NAME: &'static str = "stubfs";
+        const SERVICE_NAME: &'static str = "StubFsWatcher";
+        const LAUNCHER_SERVICE_CLASS: &'static str = "stubfs-mount";
+        const FILE_EXTENSION: &'static str = "img";
+
+        fn detect(_bytes: &[u8]) -> bool {
+            false
+        }
+    }
+
+    /// A build with no service must not report that it ran one: the
+    /// caller's exit status is all an installer or a script can see.
+    #[test]
+    fn a_build_without_the_service_returns_an_error_naming_what_is_missing() {
+        let message = match super::run::<StubFs>() {
+            Ok(()) => panic!("the service stub reported success"),
+            Err(e) => e.to_string(),
+        };
+        let missing = if cfg!(feature = "service") {
+            "the target is not Windows"
+        } else {
+            "the `service` feature is not enabled"
+        };
+        assert!(message.contains("stubfs"), "{message}");
+        assert!(message.contains(missing), "{message}");
+    }
+}
