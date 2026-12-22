@@ -73,9 +73,21 @@ struct SectorSpan {
 
 /// The sectors that cover `len` bytes at `offset`. `sector` is a power of
 /// two; 1 leaves the range as it is.
+///
+/// Windows file offsets are signed, so a range ending past `i64::MAX` is
+/// an error. It must not reach the system call: some take the offsets -1
+/// and -2 to mean the end of the file and the handle's current position.
 #[cfg(any(windows, test))]
 fn sector_span(offset: u64, len: usize, sector: u64) -> std::io::Result<SectorSpan> {
-    let end = offset + len as u64;
+    let end = offset
+        .checked_add(len as u64)
+        .filter(|&end| end <= i64::MAX as u64)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{len} bytes at offset {offset} end past the last file offset"),
+            )
+        })?;
     Ok(SectorSpan {
         end,
         aligned_offset: offset & !(sector - 1),

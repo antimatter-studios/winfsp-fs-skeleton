@@ -60,6 +60,9 @@ pub fn detect_at<B: FsBackend, S: BlockSource + ?Sized>(src: &S, offset: u64) ->
 /// entry's byte offset, `mount` is called for each entry it says yes to,
 /// and `report` for each one it could not answer for. Entries are
 /// numbered from 1, as `mount --part` numbers them.
+///
+/// The first LBA of a GPT entry is any 64-bit value. An entry whose byte
+/// offset does not fit in `u64` is corrupt: it is reported, never probed.
 pub(crate) fn probe_partitions(
     parts: &[Partition],
     mut probe: impl FnMut(u64) -> anyhow::Result<bool>,
@@ -68,7 +71,16 @@ pub(crate) fn probe_partitions(
 ) {
     for (idx, part) in parts.iter().enumerate() {
         let n = idx + 1;
-        let offset = part.start_lba * part.sector_size;
+        let Some(offset) = part.start_lba.checked_mul(part.sector_size) else {
+            report(
+                n,
+                anyhow::anyhow!(
+                    "corrupt partition entry: LBA {} is past u64::MAX bytes",
+                    part.start_lba
+                ),
+            );
+            continue;
+        };
         match probe(offset) {
             Ok(true) => mount(n),
             Ok(false) => {}
