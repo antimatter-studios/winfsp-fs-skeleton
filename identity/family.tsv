@@ -1,0 +1,5 @@
+name	msi_upgrade_code	bundle_upgrade_code	service	launcher	verb	exe	fs_name	winget_id
+ext4-win-driver	d6f3a7c2-9b14-4e7a-9b23-7c5f1f4a8e91	b6d4e8a1-3f29-4c7d-9e22-1a8c5d6f7e34	ExtFsWatcher	ext4-mount	MountAsExt4	ext4.exe	ext4	AntimatterStudios.ext4-win-driver
+xfs-win-driver	b0f5f574-7516-4040-8e87-9bacb2596e80	bc3a2672-17f2-4b15-84b4-55d20602faa1	XfsWatcher	xfs-mount	MountAsXfs	xfs.exe	xfs	AntimatterStudios.xfs-win-driver
+erofs-win-driver	10e72b63-3bd8-430c-8998-4ec40db7646e	e9306668-8966-4595-87e9-eafbf47e395e	ErofsWatcher	erofs-mount	MountAsErofs	erofs.exe	erofs	AntimatterStudios.erofs-win-driver
+btrfs-win-driver	34068772-b33b-4c6d-9a67-8b63b2eceb8c	d7895b80-7f60-492e-9e0f-77977ada0f41	BtrfsWatcher	btrfs-mount	MountAsBtrfs	btrfs.exe	btrfs	AntimatterStudios.btrfs-win-driver
