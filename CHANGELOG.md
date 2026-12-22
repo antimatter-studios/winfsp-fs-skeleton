@@ -14,6 +14,14 @@ patch never does.
 
 ### Added
 
+- **The values each Windows driver must have to itself are recorded and
+  checked.** `identity/family.tsv` holds them for the family,
+  `scripts/check-identity.py` fails a driver that has a sibling's, and
+  `scripts/side-by-side.ps1` adds or removes one driver and checks the others
+  still work. `templates/README.md` lists what a new driver must generate.
+
+- **`translate::volume_serial` makes a volume's serial number from its UUID.**
+
 - **The winget manifests are generated per release.** `installer/update-winget.sh --tag v<X.Y.Z> --dist dist` writes `winget/v<X.Y.Z>/<Publisher>.<Package>*.yaml` with `PackageVersion`, `ReleaseDate`, both `InstallerUrl` values and `InstallerSha256` computed from the built `*-x64-Setup.exe` and `*-arm64-Setup.exe`. The release workflow runs it after both architecture builds and uploads the manifests as the `winget-manifests` artefact. The winget templates now carry placeholder release values instead of hard-coded reference values, and `templates/README.md` documents the helper and placeholders.
 
 - **`FsBackend::PROBE_BYTES` says how far into a partition `detect` needs to
