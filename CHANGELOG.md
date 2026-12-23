@@ -53,6 +53,13 @@ patch never does.
   `installer/update-winfsp-pin.sh --apply`; `templates/README.md` and the
   `build.ps1` header document the enforced behavior.
 
+- **A corrupt GPT entry near 2^64 bytes no longer overflows the watcher, the
+  service or `FileSource`.** An entry whose byte offset does not fit in `u64`
+  is reported and never probed; it panicked a debug build, and a release
+  build probed the start of the disk and could mount what it found there. On
+  Windows, `read_at` and `write_at` return an error for a range ending past
+  `i64::MAX`, the last file offset.
+
 - **`customize.sh` rewrites the WinFsp release tag in `build.ps1`'s download
   URL.** `$WinFspUrl` stayed at `v2.1` regardless of `--winfsp-version`, so a
   pin from another WinFsp release downloaded an MSI from the wrong tag. The

@@ -44,6 +44,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --lib --no-default-features
+      # Arithmetic on values read from a disk panics in a debug build and
+      # wraps in the release build that ships, so both are tested. This runs
+      # even when the debug tests failed: the two can fail differently.
+      - if: ${{ !cancelled() }}
+        run: cargo test --lib --no-default-features --release
 
   # Lint with both feature configurations. Linux only -- clippy lints are
   # platform-independent for our code, and running it once is enough.

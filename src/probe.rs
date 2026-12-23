@@ -11,6 +11,9 @@
 //!   the consumer's `FsBackend::detect`. Both the foreground watcher
 //!   and the service probe through it, and it is host-independent, so
 //!   it is tested on every host.
+//! - [`probe_partitions`] -- turn each entry of a partition table into
+//!   a byte offset, probe it, and mount or report it. The watcher and
+//!   the service share it for the same reason.
 //!
 //! Detection of a specific filesystem's superblock magic lives in the
 //! consumer's `FsBackend::detect` -- not here.
@@ -18,6 +21,7 @@
 #![allow(dead_code)]
 
 use crate::device::BlockSource;
+use crate::partition::Partition;
 use crate::FsBackend;
 
 /// The probe window is read in whole units of this many bytes: a
@@ -50,6 +54,39 @@ pub fn detect_at<B: FsBackend, S: BlockSource + ?Sized>(src: &S, offset: u64) ->
         return false;
     }
     B::detect(&buf)
+}
+
+/// Probe every entry of a partition table: `probe` is asked about the
+/// entry's byte offset, `mount` is called for each entry it says yes to,
+/// and `report` for each one it could not answer for. Entries are
+/// numbered from 1, as `mount --part` numbers them.
+///
+/// The first LBA of a GPT entry is any 64-bit value. An entry whose byte
+/// offset does not fit in `u64` is corrupt: it is reported, never probed.
+pub(crate) fn probe_partitions(
+    parts: &[Partition],
+    mut probe: impl FnMut(u64) -> anyhow::Result<bool>,
+    mut mount: impl FnMut(usize),
+    mut report: impl FnMut(usize, anyhow::Error),
+) {
+    for (idx, part) in parts.iter().enumerate() {
+        let n = idx + 1;
+        let Some(offset) = part.start_lba.checked_mul(part.sector_size) else {
+            report(
+                n,
+                anyhow::anyhow!(
+                    "corrupt partition entry: LBA {} is past u64::MAX bytes",
+                    part.start_lba
+                ),
+            );
+            continue;
+        };
+        match probe(offset) {
+            Ok(true) => mount(n),
+            Ok(false) => {}
+            Err(e) => report(n, e),
+        }
+    }
 }
 
 /// Pick the lowest free drive letter in `E..=Z` (skipping ones already
@@ -268,6 +305,83 @@ mod window_tests {
     fn a_window_past_the_end_of_the_device_is_not_ours_rather_than_an_error() {
         let img = disk(2048, 0, b"");
         assert!(!detect_at::<Shallow, _>(&img, PART as u64));
+    }
+
+    /// A disk of 512-byte sectors whose GPT lists 10-sector entries at
+    /// `starts`, with `Shallow`'s magic at each LBA in `filesystems`.
+    fn gpt_disk(starts: &[u64], filesystems: &[usize]) -> Mem {
+        let mut img = vec![0u8; 512 * 128];
+        img[446 + 4] = 0xEE;
+        img[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+        img[446 + 12..446 + 16].copy_from_slice(&127u32.to_le_bytes());
+        img[510..512].copy_from_slice(&[0x55, 0xAA]);
+        let header = &mut img[512..1024];
+        header[0..8].copy_from_slice(b"EFI PART");
+        header[12..16].copy_from_slice(&92u32.to_le_bytes());
+        header[72..80].copy_from_slice(&2u64.to_le_bytes());
+        header[80..84].copy_from_slice(&128u32.to_le_bytes());
+        header[84..88].copy_from_slice(&128u32.to_le_bytes());
+        for (i, start) in starts.iter().enumerate() {
+            let entry = &mut img[1024 + i * 128..1024 + (i + 1) * 128];
+            entry[0..16].fill(0x11);
+            entry[32..40].copy_from_slice(&start.to_le_bytes());
+            entry[40..48].copy_from_slice(&(start + 9).to_le_bytes());
+        }
+        for lba in filesystems {
+            let magic = lba * 512 + 1024 + 0x38;
+            img[magic..magic + 2].copy_from_slice(&[0x53, 0xEF]);
+        }
+        Mem(img)
+    }
+
+    #[test]
+    fn a_partition_whose_byte_offset_overflows_is_reported_and_never_probed() {
+        // 2^55 sectors of 512 bytes are 2^64 bytes, so an offset that wraps
+        // lands on LBA 40, where there is a filesystem to mistake for the
+        // corrupt entry's.
+        let corrupt = (1u64 << 55) + 40;
+        let img = gpt_disk(&[corrupt, 60], &[40, 60]);
+        let parts = crate::partition::list_from_source(&img).expect("the table is listed");
+        assert_eq!(parts.len(), 2, "the corrupt entry is still listed");
+
+        let mut probed = Vec::new();
+        let mut mounted = Vec::new();
+        let mut reported = Vec::new();
+        probe_partitions(
+            &parts,
+            |offset| {
+                probed.push(offset);
+                Ok(detect_at::<Shallow, _>(&img, offset))
+            },
+            |n| mounted.push(n),
+            |n, e| reported.push((n, format!("{e:#}"))),
+        );
+
+        assert_eq!(probed, [60 * 512], "only the healthy partition is probed");
+        assert_eq!(mounted, [2], "only the healthy partition is mounted");
+        assert_eq!(reported.len(), 1, "got {reported:?}");
+        let (n, message) = &reported[0];
+        assert_eq!(*n, 1, "the corrupt entry is the one reported");
+        assert!(message.contains(&format!("LBA {corrupt}")), "got {message}");
+    }
+
+    #[test]
+    fn a_probe_that_fails_is_reported_and_the_next_partition_is_still_probed() {
+        let img = gpt_disk(&[40, 60], &[60]);
+        let parts = crate::partition::list_from_source(&img).expect("the table is listed");
+        let mut mounted = Vec::new();
+        let mut reported = Vec::new();
+        probe_partitions(
+            &parts,
+            |offset| {
+                anyhow::ensure!(offset != 40 * 512, "the disk is gone");
+                Ok(detect_at::<Shallow, _>(&img, offset))
+            },
+            |n| mounted.push(n),
+            |n, e| reported.push((n, format!("{e:#}"))),
+        );
+        assert_eq!(mounted, [2]);
+        assert_eq!(reported, [(1, "the disk is gone".to_string())]);
     }
 }
 

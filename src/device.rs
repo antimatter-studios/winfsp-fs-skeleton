@@ -59,6 +59,42 @@ enum IoTrace {
     Write { offset: u64, len: usize },
 }
 
+/// The whole-sector range of a file that covers a requested one.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+struct SectorSpan {
+    /// Where the request ends.
+    end: u64,
+    /// The request's start, rounded down to a sector.
+    aligned_offset: u64,
+    /// The request's end, rounded up to a sector.
+    aligned_end: u64,
+}
+
+/// The sectors that cover `len` bytes at `offset`. `sector` is a power of
+/// two; 1 leaves the range as it is.
+///
+/// Windows file offsets are signed, so a range ending past `i64::MAX` is
+/// an error. It must not reach the system call: some take the offsets -1
+/// and -2 to mean the end of the file and the handle's current position.
+#[cfg(any(windows, test))]
+fn sector_span(offset: u64, len: usize, sector: u64) -> std::io::Result<SectorSpan> {
+    let end = offset
+        .checked_add(len as u64)
+        .filter(|&end| end <= i64::MAX as u64)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{len} bytes at offset {offset} end past the last file offset"),
+            )
+        })?;
+    Ok(SectorSpan {
+        end,
+        aligned_offset: offset & !(sector - 1),
+        aligned_end: (end + sector - 1) & !(sector - 1),
+    })
+}
+
 /// File-backed source. Works for regular files everywhere and for raw
 /// Windows devices (`\\.\X:`, `\\.\PhysicalDriveN`).
 pub struct FileSource {
@@ -176,12 +212,12 @@ impl BlockSource for FileSource {
         // Fast path: regular files (sector == 1) or raw-device reads
         // that happen to already be sector-aligned. Avoids the bounce
         // buffer + memcpy for the common case.
-        let aligned_offset = offset & !(self.sector - 1);
-        let aligned_len_needed = {
-            let end = offset + buf.len() as u64;
-            let aligned_end = (end + self.sector - 1) & !(self.sector - 1);
-            aligned_end - aligned_offset
-        };
+        let SectorSpan {
+            aligned_offset,
+            aligned_end,
+            ..
+        } = sector_span(offset, buf.len(), self.sector)?;
+        let aligned_len_needed = aligned_end - aligned_offset;
         if self.sector == 1 || (aligned_offset == offset && aligned_len_needed == buf.len() as u64)
         {
             let mut total = 0usize;
@@ -247,9 +283,11 @@ impl BlockSource for FileSource {
         // Fast path: regular files (sector == 1) or raw-device writes
         // that already cover whole sectors. One aligned write, no
         // read-modify-write.
-        let aligned_offset = offset & !(self.sector - 1);
-        let end = offset + buf.len() as u64;
-        let aligned_end = (end + self.sector - 1) & !(self.sector - 1);
+        let SectorSpan {
+            end,
+            aligned_offset,
+            aligned_end,
+        } = sector_span(offset, buf.len(), self.sector)?;
         if self.sector == 1 || (aligned_offset == offset && aligned_end == end) {
             let mut total = 0usize;
             while total < buf.len() {
@@ -476,6 +514,89 @@ mod tests {
         let mut buf = vec![0u8; 1024];
         let r = src.read_at(bytes.len() as u64, &mut buf);
         assert!(r.is_err(), "read at EOF should error, got {r:?}");
+    }
+
+    /// `(offset, len)` of ranges no file has. Most end past `u64::MAX`;
+    /// the others end past `i64::MAX`, the last offset Windows has.
+    const IMPOSSIBLE_RANGES: [(u64, usize); 6] = [
+        // The last sector that starts below 2^64, as a probe reads it.
+        (u64::MAX - 511, 4096),
+        // Misaligned, and a wrapped end is small enough to look valid.
+        (u64::MAX - 99, 200),
+        // The end fits in u64, but rounding it up to a sector does not.
+        (u64::MAX - 99, 50),
+        // Windows gives these two offsets, -1 and -2, a meaning of their
+        // own: the end of the file, and the handle's current position.
+        (u64::MAX, 4),
+        (u64::MAX - 1, 4),
+        // The same, with an end that fits in u64.
+        (u64::MAX - 1, 1),
+    ];
+
+    #[test]
+    fn a_range_ending_past_the_last_file_offset_has_no_sector_span() {
+        for sector in [1, 512, 4096] {
+            for (offset, len) in IMPOSSIBLE_RANGES {
+                let span = sector_span(offset, len, sector);
+                assert!(
+                    span.is_err(),
+                    "{len} bytes at {offset} in {sector}-byte sectors: {span:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_sector_span_covers_the_request_in_whole_sectors() {
+        let span = |offset, len, sector| {
+            let s = sector_span(offset, len, sector).expect("a valid range");
+            (s.aligned_offset, s.end, s.aligned_end)
+        };
+        assert_eq!(span(100, 50, 1), (100, 150, 150));
+        assert_eq!(span(4096, 4096, 4096), (4096, 8192, 8192));
+        assert_eq!(span(100, 4096, 4096), (0, 4196, 8192));
+        assert_eq!(span(512, 10, 512), (512, 522, 1024));
+    }
+
+    /// `FileSource` on a regular file, then with each sector size forced:
+    /// an impossible range is an error, and no I/O is asked of Windows.
+    #[cfg(windows)]
+    fn assert_impossible_ranges_are_refused(
+        io: impl Fn(&FileSource, u64, usize) -> std::io::Result<()>,
+    ) {
+        for sector in [None, Some(512), Some(4096)] {
+            for (offset, len) in IMPOSSIBLE_RANGES {
+                let (tf, original) = tempfile_with_pattern(16384);
+                let src = match sector {
+                    None => FileSource::open_rw(tf.path()),
+                    Some(s) => FileSource::open_with_sector(tf.path(), s),
+                }
+                .expect("open");
+                let case = format!("{len} bytes at {offset}, sector {sector:?}");
+                let outcome = io(&src, offset, len);
+                assert!(outcome.is_err(), "{case}: accepted");
+                let log = src.io_log.lock().unwrap();
+                assert!(log.is_empty(), "{case}: reached the file: {log:?}");
+                let after = std::fs::read(tf.path()).expect("read back");
+                assert!(after == original, "{case}: the file changed");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_at_refuses_a_range_ending_past_the_last_file_offset() {
+        assert_impossible_ranges_are_refused(|src, offset, len| {
+            src.read_at(offset, &mut vec![0u8; len])
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_at_refuses_a_range_ending_past_the_last_file_offset() {
+        assert_impossible_ranges_are_refused(|src, offset, len| {
+            src.write_at(offset, &vec![0xA5u8; len])
+        });
     }
 
     // The slow path (alignment rounding + scratch buffer) lives only

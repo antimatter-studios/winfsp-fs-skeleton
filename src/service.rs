@@ -496,15 +496,12 @@ mod imp {
             }
         };
 
-        for (idx, part) in parts.iter().enumerate() {
-            let n = idx + 1;
-            let part_offset = part.start_lba * part.sector_size;
-            match probe_at_offset(disk_path, part_offset) {
-                Ok(true) => spawn_partition_mount(state, disk_path, n),
-                Ok(false) => {}
-                Err(e) => eprintln!("[{}] probe {disk_path} part {n}: {e:#}", fs_name()),
-            }
-        }
+        probe::probe_partitions(
+            &parts,
+            |offset| probe_at_offset(disk_path, offset),
+            |n| spawn_partition_mount(state, disk_path, n),
+            |n, e| eprintln!("[{}] probe {disk_path} part {n}: {e:#}", fs_name()),
+        );
     }
 
     fn handle_removal(state: &Mutex<State>, disk_path: &str) {
