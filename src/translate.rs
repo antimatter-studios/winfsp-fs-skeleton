@@ -33,6 +33,17 @@
 //! consolidating: the copies are not interchangeable, and picking one
 //! at random preserves whichever bug happened to be in it.
 
+/// The volume serial number Windows shows for a volume with this UUID.
+///
+/// It is the UUID's first eight hex digits, so `vol X:` can be read against
+/// what `blkid` prints for the same volume. Windows and the programs on it
+/// use the number to tell volumes apart, so it must come from the volume: a
+/// constant makes every mounted volume look like the same one. A volume
+/// with no UUID (all zeros) gets 0.
+pub fn volume_serial(uuid: &[u8; 16]) -> u32 {
+    u32::from_be_bytes([uuid[0], uuid[1], uuid[2], uuid[3]])
+}
+
 /// Seconds between the FILETIME epoch (1601-01-01) and the Unix epoch
 /// (1970-01-01).
 ///
@@ -288,6 +299,14 @@ mod tests {
     /// four-year marks, minus 3 century years that are not leap (1700,
     /// 1800, 1900) — 1600 and 2000 are leap but fall outside the span's
     /// interior.
+    #[test]
+    fn a_volume_serial_is_the_first_eight_digits_of_the_uuid() {
+        let mut uuid = [0xffu8; 16];
+        uuid[..4].copy_from_slice(&[0x5d, 0x0a, 0xe1, 0x07]);
+        assert_eq!(volume_serial(&uuid), 0x5d0a_e107);
+        assert_eq!(volume_serial(&[0; 16]), 0);
+    }
+
     #[test]
     fn the_filetime_epoch_offset_is_369_years_of_seconds() {
         let days = 369 * 365 + 89;

@@ -96,6 +96,39 @@ with a message naming `$WinFspSha256` and
 `installer/update-winfsp-pin.sh --apply` to refresh and set the pin from
 the latest WinFsp release.
 
+## What must be the driver's own
+
+Copy everything else freely. These values are how Windows tells one driver
+from another, so each driver needs its own, recorded as its row of
+[`identity/family.tsv`](../identity/family.tsv):
+
+| Value | Two drivers sharing it on one PC |
+|---|---|
+| MSI and bundle `UpgradeCode` | installing one removes the other, or is refused as a downgrade |
+| Service name | the second install fails, or takes over the first's service |
+| WinFsp launcher class | the second registration overwrites the first, so its disks open with the wrong program |
+| Context-menu verb | the second menu entry replaces the first, and uninstalling either removes it |
+| Name: install, Start-menu and `HKCU\Software` folder | files and shortcuts overwrite each other |
+| Program name | whichever folder is first on PATH wins |
+| Filesystem name | Windows reports one driver's volumes as the other's |
+| winget package id | one package replaces the other in winget |
+
+Never give a component a fixed `Guid` or the package a `ProductCode`: WiX
+makes both. The volume serial number is not the driver's at all, but the
+mounted volume's: `translate::volume_serial` makes it from the UUID. The
+x64 and arm64 installers of one driver share its codes on purpose.
+
+A value a released driver has shipped never changes, so a clash is always
+fixed in the driver that has not shipped it.
+
+1. Make the driver with `customize.sh`, which generates both GUIDs.
+2. Add its row to `identity/family.tsv` in this repository.
+3. Run `python3 ../winfsp-fs-skeleton/scripts/check-identity.py .` in the
+   driver's CI. It fails until every value matches the row, and whenever one
+   is a sibling's.
+4. In the driver's release matrix, install a sibling beside it with
+   `scripts/side-by-side.ps1`, and remove each in turn.
+
 > **Generate fresh GUIDs per consumer.** Reusing `UpgradeCode` across
 > products breaks Windows' major-upgrade detection (a `winget upgrade`
 > on `ext4-win-driver` would try to "upgrade" to your unrelated package).
