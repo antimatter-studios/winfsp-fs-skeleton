@@ -23,9 +23,9 @@
 //! is re-exec'd with `mount`. The consumer's `mount` subcommand is
 //! the one that links winfsp-rs.
 //!
-//! On non-Windows the [`run`] entrypoint just prints a hint and
-//! returns `Ok(())` so the CLI dispatcher remains uniform across
-//! host platforms.
+//! On non-Windows the [`run`] entrypoint keeps the same signature, so
+//! the CLI dispatcher remains uniform across host platforms, and
+//! returns an error naming the unsupported target.
 
 use anyhow::Result;
 
@@ -36,16 +36,16 @@ pub fn run<B: FsBackend>() -> Result<()> {
     imp::run::<B>()
 }
 
+/// A target with no watcher has nothing to run, so it says so and
+/// fails: returning `Ok` would exit 0 having watched nothing.
 #[cfg(not(target_os = "windows"))]
 pub fn run<B: FsBackend>() -> Result<()> {
-    eprintln!(
-        "[{fs}] watch is unavailable in this build. Reasons:\n  \
-         - target is not Windows ({os})\n\
-         Rebuild on a Windows host with --features mount to enable.",
+    anyhow::bail!(
+        "[{fs}] watch is unavailable in this build: the target is not Windows ({os}). \
+         Rebuild for Windows with --features mount to enable it.",
         fs = B::FS_NAME,
         os = std::env::consts::OS,
-    );
-    Ok(())
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -474,5 +474,35 @@ mod imp {
                 );
             }
         }
+    }
+}
+
+#[cfg(all(test, not(target_os = "windows")))]
+mod stub_tests {
+    use crate::FsBackend;
+
+    struct StubFs;
+    impl FsBackend for StubFs {
+        const FS_NAME: &'static str = "stubfs";
+        const SERVICE_NAME: &'static str = "StubFsWatcher";
+        const LAUNCHER_SERVICE_CLASS: &'static str = "stubfs-mount";
+        const FILE_EXTENSION: &'static str = "img";
+
+        fn detect(_bytes: &[u8]) -> bool {
+            false
+        }
+    }
+
+    /// A build with no watcher must not report that it ran one: the
+    /// caller's exit status is all a script can see.
+    #[test]
+    fn a_target_without_the_watcher_returns_an_error_naming_it() {
+        let message = match super::run::<StubFs>() {
+            Ok(()) => panic!("the watch stub reported success"),
+            Err(e) => e.to_string(),
+        };
+        assert!(message.contains("stubfs"), "{message}");
+        assert!(message.contains("the target is not Windows"), "{message}");
+        assert!(message.contains(std::env::consts::OS), "{message}");
     }
 }
