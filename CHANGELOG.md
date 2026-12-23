@@ -24,6 +24,12 @@ patch never does.
 
 ### Fixed
 
+- **A corrupt GPT no longer overflows the partition parser.** An entry array
+  whose byte range does not fit in `u64` is an error naming its LBA; it
+  panicked a debug build, and a release build wrapped and could accept a
+  table elsewhere on the disk. An entry spanning LBA 0 to `u64::MAX` is
+  dropped, where a release build listed it as a partition of 0 sectors.
+
 - **An empty WinFsp SHA256 pin fails the bundle build and release
   workflow.** `installer/build.ps1` now throws when `$WinFspSha256` is
   empty unless `-AllowUnverifiedWinFsp` is passed explicitly for local

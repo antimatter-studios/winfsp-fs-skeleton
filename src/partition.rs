@@ -193,7 +193,13 @@ fn parse_gpt(src: &dyn BlockSource, sector_size: u64) -> Result<Vec<Partition>> 
 
     let total = n_entries as usize * entry_size;
     let mut buf = vec![0u8; total];
-    src.read_at(part_array_lba * sector_size, &mut buf)
+    let array_off = part_array_lba
+        .checked_mul(sector_size)
+        .filter(|off| off.checked_add(total as u64).is_some())
+        .with_context(|| {
+            format!("GPT entry array at LBA {part_array_lba} is past u64::MAX bytes")
+        })?;
+    src.read_at(array_off, &mut buf)
         .context("reading GPT entries")?;
 
     let mut out = Vec::new();
@@ -205,13 +211,15 @@ fn parse_gpt(src: &dyn BlockSource, sector_size: u64) -> Result<Vec<Partition>> 
         }
         let start = u64::from_le_bytes(e[32..40].try_into().unwrap());
         let end = u64::from_le_bytes(e[40..48].try_into().unwrap());
-        if end < start {
+        // An entry that ends before it starts, or spans all 2^64 LBAs, has
+        // no sector count: the entry is corrupt.
+        let Some(num_sectors) = end.checked_sub(start).and_then(|n| n.checked_add(1)) else {
             continue;
-        }
+        };
         let name = decode_utf16le(&e[56..128]);
         out.push(Partition {
             start_lba: start,
-            num_sectors: end - start + 1,
+            num_sectors,
             sector_size,
             kind: classify_gpt_guid(&type_guid),
             name: if name.is_empty() { None } else { Some(name) },
@@ -473,6 +481,92 @@ mod tests {
         assert_eq!(parts[1].start_lba, 4048);
         assert_eq!(parts[1].num_sectors, 1000);
         std::fs::remove_file(&path).ok();
+    }
+
+    /// A 32 KiB disk of 512-byte sectors whose GPT header puts the entry
+    /// array at `array_lba`. The entries themselves, given as first and
+    /// last LBA, are always written at LBA 2.
+    fn gpt_image(array_lba: u64, entries: &[(u64, u64)]) -> Vec<u8> {
+        let mut img = vec![0u8; 512 * 64];
+        put_slot(sector_mut(&mut img, 0), 0, 0xEE, 1, 63);
+        let hdr = sector_mut(&mut img, 1);
+        hdr[0..8].copy_from_slice(GPT_SIG);
+        hdr[12..16].copy_from_slice(&92u32.to_le_bytes());
+        hdr[72..80].copy_from_slice(&array_lba.to_le_bytes());
+        hdr[80..84].copy_from_slice(&128u32.to_le_bytes());
+        hdr[84..88].copy_from_slice(&128u32.to_le_bytes());
+        for (i, (first, last)) in entries.iter().enumerate() {
+            let e = &mut img[1024 + i * 128..1024 + (i + 1) * 128];
+            e[0..16].copy_from_slice(&GUID_LINUX_FS);
+            e[32..40].copy_from_slice(&first.to_le_bytes());
+            e[40..48].copy_from_slice(&last.to_le_bytes());
+        }
+        img
+    }
+
+    /// An in-memory disk that refuses, by panicking, a read whose end is
+    /// past `u64::MAX`: no source can be asked for one.
+    struct MemDisk(Vec<u8>);
+
+    impl BlockSource for MemDisk {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            let end = offset
+                .checked_add(buf.len() as u64)
+                .expect("the parser asked for a read that ends past u64::MAX");
+            if end > self.size() {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            buf.copy_from_slice(&self.0[offset as usize..end as usize]);
+            Ok(())
+        }
+
+        fn size(&self) -> u64 {
+            self.0.len() as u64
+        }
+    }
+
+    #[test]
+    fn gpt_entry_array_lba_past_u64_bytes_is_an_error() {
+        // 2^55 sectors of 512 bytes are 2^64 bytes, so arithmetic that
+        // wraps lands on LBA 2 and accepts the table there.
+        let lba = (1u64 << 55) + 2;
+        let path = tmp_path("gpt_array_lba");
+        write_image(&path, &gpt_image(lba, &[(40, 49)]));
+        let outcome = list(&path);
+        std::fs::remove_file(&path).ok();
+
+        let err = outcome.expect_err("an entry array past u64::MAX bytes was accepted");
+        let err = format!("{err:#}");
+        assert!(err.contains(&format!("LBA {lba}")), "got {err}");
+    }
+
+    #[test]
+    fn gpt_entry_array_ending_past_u64_bytes_is_an_error() {
+        // The last LBA whose byte offset fits in u64: the array starts
+        // below u64::MAX and ends past it.
+        let lba = u64::MAX / 512;
+        let err = list_from_source(&MemDisk(gpt_image(lba, &[(40, 49)])))
+            .expect_err("an entry array ending past u64::MAX bytes was accepted");
+        let err = format!("{err:#}");
+        assert!(err.contains(&format!("LBA {lba}")), "got {err}");
+    }
+
+    #[test]
+    fn gpt_entry_spanning_every_lba_is_not_listed() {
+        // LBA 0 to u64::MAX is 2^64 sectors, one more than u64 holds. The
+        // entry is dropped like any other impossible one, and the healthy
+        // partition after it is still listed.
+        let path = tmp_path("gpt_entry_span");
+        write_image(&path, &gpt_image(2, &[(0, u64::MAX), (40, 49)]));
+        let outcome = list(&path);
+        std::fs::remove_file(&path).ok();
+
+        let got: Vec<(u64, u64)> = outcome
+            .unwrap()
+            .iter()
+            .map(|p| (p.start_lba, p.num_sectors))
+            .collect();
+        assert_eq!(got, vec![(40, 10)]);
     }
 
     const FOUR_KN_MAGIC: &[u8] = b"4KN-MAGIC";
