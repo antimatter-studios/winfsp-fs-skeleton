@@ -83,7 +83,7 @@ pub mod watch;
 // dispatch can always say `winfsp_fs_skeleton::service::run::<B>()`.
 // The actual SCM dispatcher is gated on `feature = "service"` AND a
 // Windows target *inside* service.rs; non-windows / no-feature
-// builds get a stub `run` that prints a hint and returns Ok.
+// builds get a stub `run` that returns an error saying what is missing.
 pub mod service;
 
 /// The seam every consumer plugs into. Four constants identify the

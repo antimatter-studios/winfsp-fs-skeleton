@@ -61,18 +61,20 @@ pub fn run<B: FsBackend>() -> Result<()> {
     imp::run()
 }
 
+/// A build with no service has nothing to run, so it says what it is
+/// missing and fails: returning `Ok` would exit 0 without mounting.
 #[cfg(not(all(target_os = "windows", feature = "service")))]
 pub fn run<B: FsBackend>() -> Result<()> {
-    eprintln!(
-        "[{fs}] service is unavailable in this build. Reasons:\n  \
-         - target is not Windows ({os})\n  \
-         - `service` feature is not enabled (feature = {feat})\n\
-         Rebuild on a Windows host with --features mount,service to enable.",
+    let missing = if cfg!(feature = "service") {
+        "the target is not Windows"
+    } else {
+        "the `service` feature is not enabled"
+    };
+    anyhow::bail!(
+        "[{fs}] service is unavailable in this build: {missing}. \
+         Rebuild for Windows with --features mount,service to enable it.",
         fs = B::FS_NAME,
-        os = std::env::consts::OS,
-        feat = cfg!(feature = "service"),
-    );
-    Ok(())
+    )
 }
 
 #[cfg(all(target_os = "windows", feature = "service"))]
@@ -759,5 +761,39 @@ mod imp {
 
     fn wide_z(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+}
+
+#[cfg(all(test, not(all(target_os = "windows", feature = "service"))))]
+mod stub_tests {
+    use crate::FsBackend;
+
+    struct StubFs;
+    impl FsBackend for StubFs {
+        const FS_NAME: &'static str = "stubfs";
+        const SERVICE_NAME: &'static str = "StubFsWatcher";
+        const LAUNCHER_SERVICE_CLASS: &'static str = "stubfs-mount";
+        const FILE_EXTENSION: &'static str = "img";
+
+        fn detect(_bytes: &[u8]) -> bool {
+            false
+        }
+    }
+
+    /// A build with no service must not report that it ran one: the
+    /// caller's exit status is all an installer or a script can see.
+    #[test]
+    fn a_build_without_the_service_returns_an_error_naming_what_is_missing() {
+        let message = match super::run::<StubFs>() {
+            Ok(()) => panic!("the service stub reported success"),
+            Err(e) => e.to_string(),
+        };
+        let missing = if cfg!(feature = "service") {
+            "the target is not Windows"
+        } else {
+            "the `service` feature is not enabled"
+        };
+        assert!(message.contains("stubfs"), "{message}");
+        assert!(message.contains(missing), "{message}");
     }
 }
