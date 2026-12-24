@@ -5,6 +5,17 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push to a pull request cancels its older run, whose answer is about
+# a commit nobody will merge and whose jobs hold places in the queue for
+# hosted runners. The run of a pull request titled "red:" is never cancelled:
+# it holds only its failing test and its run is the red evidence, so each push
+# to it is a group of its own commit. Any other run, such as a push to main or
+# the merge queue's, is a group of its own, so nothing cancels or replaces it.
+# scripts/test-ci-concurrency.sh holds this.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}${{ startsWith(github.event.pull_request.title, 'red:') && format('-red-{0}', github.event.pull_request.head.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:') }}
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -83,6 +94,7 @@ jobs:
       - run: bash templates/test-customize.sh
       - run: bash templates/test-update-winget.sh
       - run: bash templates/test-release-winfsp-pin.sh
+      - run: bash scripts/test-ci-concurrency.sh
 
   fmt:
     name: rustfmt
