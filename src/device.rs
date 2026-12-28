@@ -505,6 +505,32 @@ mod tests {
         assert_eq!(&buf[..], &bytes[1024..1024 + 4096]);
     }
 
+    /// A read-write mount takes an exclusive lock: a second writer is
+    /// refused, read-only readers share the image with each other, and
+    /// dropping a source releases the lock for the next one.
+    #[test]
+    fn one_writer_and_shared_readers_are_enforced() {
+        let (tf, _) = tempfile_with_pattern(4096);
+        let ro1 = FileSource::open(tf.path()).expect("first reader");
+        let ro2 = FileSource::open(tf.path()).expect("second shared reader");
+        drop(ro1);
+        drop(ro2);
+
+        let rw1 = FileSource::open_rw(tf.path()).expect("first writer");
+        let err = match FileSource::open_rw(tf.path()) {
+            Ok(_) => panic!("second writer was accepted"),
+            Err(e) => e,
+        };
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("in use") || message.contains("locked"),
+            "second writer error does not say why: {message}"
+        );
+        drop(rw1);
+
+        let _rw2 = FileSource::open_rw(tf.path()).expect("lock released on drop");
+    }
+
     /// Read past EOF must error rather than silently returning short
     /// data. The fast-path loop breaks on `n == 0` -> UnexpectedEof.
     #[test]
