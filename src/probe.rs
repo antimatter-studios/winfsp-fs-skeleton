@@ -56,10 +56,17 @@ pub fn detect_at<B: FsBackend, S: BlockSource + ?Sized>(src: &S, offset: u64) ->
     B::detect(&buf)
 }
 
+/// How many partition entries a single disk can cost us to probe. A
+/// regular GPT holds at most 128 and Windows exposes only 22 usable drive
+/// letters (E..Z), so capping well below either keeps a crafted 4096-entry
+/// table from stalling the watcher or service.
+pub const MAX_PARTITIONS_PER_DISK: usize = 32;
+
 /// Probe every entry of a partition table: `probe` is asked about the
 /// entry's byte offset, `mount` is called for each entry it says yes to,
 /// and `report` for each one it could not answer for. Entries are
-/// numbered from 1, as `mount --part` numbers them.
+/// numbered from 1, as `mount --part` numbers them. At most
+/// [`MAX_PARTITIONS_PER_DISK`] entries are probed per disk.
 ///
 /// The first LBA of a GPT entry is any 64-bit value. An entry whose byte
 /// offset does not fit in `u64` is corrupt: it is reported, never probed.
@@ -69,7 +76,7 @@ pub(crate) fn probe_partitions(
     mut mount: impl FnMut(usize),
     mut report: impl FnMut(usize, anyhow::Error),
 ) {
-    for (idx, part) in parts.iter().enumerate() {
+    for (idx, part) in parts.iter().take(MAX_PARTITIONS_PER_DISK).enumerate() {
         let n = idx + 1;
         let Some(offset) = part.start_lba.checked_mul(part.sector_size) else {
             report(
@@ -363,6 +370,69 @@ mod window_tests {
         let (n, message) = &reported[0];
         assert_eq!(*n, 1, "the corrupt entry is the one reported");
         assert!(message.contains(&format!("LBA {corrupt}")), "got {message}");
+    }
+
+    /// A GPT with `n` entries, all starting at `start_lba`, whose magic is
+    /// at that partition's start.
+    fn gpt_disk_many(n: usize, start_lba: u64) -> Mem {
+        const CAP: usize = 32;
+        let array_lba = 2u64;
+        let array_bytes = n * 128;
+        let img_len = ((start_lba + 16) * 512)
+            .max(array_lba * 512 + array_bytes as u64 + 512)
+            .max((CAP * 512) as u64) as usize;
+        let mut img = vec![0u8; img_len];
+        img[446 + 4] = 0xEE;
+        img[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+        img[446 + 12..446 + 16].copy_from_slice(&(((img_len / 512) - 1) as u32).to_le_bytes());
+        img[510..512].copy_from_slice(&[0x55, 0xAA]);
+        let header = &mut img[512..1024];
+        header[0..8].copy_from_slice(b"EFI PART");
+        header[12..16].copy_from_slice(&92u32.to_le_bytes());
+        header[72..80].copy_from_slice(&array_lba.to_le_bytes());
+        header[80..84].copy_from_slice(&(n as u32).to_le_bytes());
+        header[84..88].copy_from_slice(&128u32.to_le_bytes());
+        let base = (array_lba * 512) as usize;
+        for i in 0..n {
+            let entry = &mut img[base + i * 128..base + (i + 1) * 128];
+            entry[0..16].fill(0x11);
+            entry[32..40].copy_from_slice(&start_lba.to_le_bytes());
+            entry[40..48].copy_from_slice(&(start_lba + 9).to_le_bytes());
+        }
+        let magic = start_lba as usize * 512 + 1024 + 0x38;
+        img[magic..magic + 2].copy_from_slice(&[0x53, 0xEF]);
+        Mem(img)
+    }
+
+    #[test]
+    fn a_crafted_gpt_with_many_magic_entries_is_bounded() {
+        const N: usize = 4096;
+        const CAP: usize = 32;
+        let img = gpt_disk_many(N, 4096);
+        let parts = crate::partition::list_from_source(&img).expect("the table is listed");
+        assert_eq!(parts.len(), N);
+
+        let mut probed = 0usize;
+        let mut mounted = Vec::new();
+        probe_partitions(
+            &parts,
+            |offset| {
+                probed += 1;
+                Ok(detect_at::<Shallow, _>(&img, offset))
+            },
+            |n| mounted.push(n),
+            |_, _| {},
+        );
+        assert!(
+            mounted.len() <= CAP,
+            "mounted {} partitions from a {N}-entry GPT",
+            mounted.len()
+        );
+        assert!(
+            probed <= CAP,
+            "probed {probed} partitions from a {N}-entry GPT"
+        );
+        assert_eq!(mounted, (1..=CAP).collect::<Vec<_>>());
     }
 
     #[test]

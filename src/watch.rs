@@ -65,7 +65,6 @@ mod imp {
     //! pointer is what we hand to `RegisterClassW`.
 
     use anyhow::{anyhow, Context, Result};
-    use std::collections::HashMap;
     use std::marker::PhantomData;
     use std::path::Path;
     use std::process::{Child, Command};
@@ -84,6 +83,7 @@ mod imp {
         MSG, WM_DEVICECHANGE, WM_QUIT, WNDCLASSW,
     };
 
+    use crate::mounts::MountTable;
     use crate::probe;
     use crate::scan::{self, PresentDisks};
     use crate::FsBackend;
@@ -122,9 +122,9 @@ mod imp {
     struct State {
         /// `(disk_device_path, 1-indexed-partition)` -> mount info.
         /// `disk_device_path` is whatever the WM_DEVICECHANGE lparam
-        /// reported -- typically `\\?\STORAGE#Disk#{guid}#...` -- so
-        /// removal lookups match arrivals byte-for-byte.
-        mounts: HashMap<(String, usize), MountedChild>,
+        /// reported -- typically `\\?\STORAGE#Disk#{guid}#...` -- compared
+        /// case-insensitively as [`crate::scan::same_device`] does.
+        mounts: MountTable<MountedChild>,
         /// Set on Ctrl-C / WM_QUIT path; the wndproc consults this
         /// so it stops spawning new mounts during shutdown.
         shutting_down: bool,
@@ -266,7 +266,7 @@ mod imp {
 
         let mut st = state::<B>().lock().unwrap();
         st.shutting_down = true;
-        let drained: Vec<((String, usize), MountedChild)> = st.mounts.drain().collect();
+        let drained = st.mounts.drain();
         drop(st);
         for ((disk, part), mut mc) in drained {
             let _ = mc.child.kill();
@@ -316,7 +316,7 @@ mod imp {
     /// each had just arrived.
     fn rescan<B: FsBackend>(state: &Mutex<State>) {
         let tracked: Vec<String> = match state.lock() {
-            Ok(st) if !st.shutting_down => st.mounts.keys().map(|(d, _)| d.clone()).collect(),
+            Ok(st) if !st.shutting_down => st.mounts.tracked_disks(),
             _ => return,
         };
         match scan::disks_to_probe(&PresentDisks, &tracked) {
@@ -333,7 +333,11 @@ mod imp {
     /// the disk, walk its partition table, probe each partition via
     /// `B::detect`, spawn `<exe> mount` for each hit.
     fn handle_arrival<B: FsBackend>(state: &Mutex<State>, disk_path: &str) {
-        if state.lock().map(|s| s.shutting_down).unwrap_or(true) {
+        let skip = match state.lock() {
+            Ok(st) => st.shutting_down || st.mounts.contains_disk(disk_path),
+            Err(_) => true,
+        };
+        if skip {
             return;
         }
 
@@ -376,27 +380,19 @@ mod imp {
     /// `DBT_DEVICEREMOVECOMPLETE`: kill every child we own for this
     /// disk (one per matching partition).
     fn handle_removal<B: FsBackend>(state: &Mutex<State>, disk_path: &str) {
-        let mut st = match state.lock() {
-            Ok(g) => g,
+        let removed = match state.lock() {
+            Ok(mut st) => st.mounts.remove_disk(disk_path),
             Err(_) => return,
         };
-        let keys: Vec<(String, usize)> = st
-            .mounts
-            .keys()
-            .filter(|(d, _)| scan::same_device(d, disk_path))
-            .cloned()
-            .collect();
-        for key in keys {
-            if let Some(mut mc) = st.mounts.remove(&key) {
-                let _ = mc.child.kill();
-                let _ = mc.child.wait();
-                println!(
-                    "[{}] {disk_path}#part{} removed -> unmounted from {}:",
-                    B::FS_NAME,
-                    key.1,
-                    mc.letter
-                );
-            }
+        for (key, mut mc) in removed {
+            let _ = mc.child.kill();
+            let _ = mc.child.wait();
+            println!(
+                "[{}] {disk_path}#part{} removed -> unmounted from {}:",
+                B::FS_NAME,
+                key.1,
+                mc.letter
+            );
         }
     }
 
@@ -411,11 +407,25 @@ mod imp {
     }
 
     /// Pick a free drive letter and spawn `<current_exe> mount
-    /// <disk_path> --drive <X:> [--part <N>]` (omitting `--part`
+    /// <disk_path> --drive <X:> --ro [--part <N>]` (omitting `--part`
     /// when `n == 0` to signal whole-disk / no-partition-table).
     /// Tracks the spawned child in `State.mounts` keyed by
     /// `(disk_path, n)`.
     fn spawn_partition_mount<B: FsBackend>(state: &Mutex<State>, disk_path: &str, n: usize) {
+        let previous = match state.lock() {
+            Ok(mut st) => st.mounts.remove(disk_path, n),
+            Err(_) => None,
+        };
+        if let Some(mut old) = previous {
+            let _ = old.child.kill();
+            let _ = old.child.wait();
+            println!(
+                "[{}] {disk_path}#part{n} re-arrived -> unmounted previous child on {}:",
+                B::FS_NAME,
+                old.letter
+            );
+        }
+
         let mount_letter = match probe::pick_drive_letter() {
             Some(c) => c,
             None => {
@@ -445,20 +455,26 @@ mod imp {
         cmd.arg("mount")
             .arg(disk_path)
             .arg("--drive")
-            .arg(&drive_arg);
+            .arg(&drive_arg)
+            .arg("--ro");
         if n > 0 {
             cmd.arg("--part").arg(n.to_string());
         }
         match cmd.spawn() {
             Ok(child) => {
-                if let Ok(mut st) = state.lock() {
+                let replaced = state.lock().ok().and_then(|mut st| {
                     st.mounts.insert(
-                        (disk_path.to_string(), n),
+                        disk_path,
+                        n,
                         MountedChild {
                             child,
                             letter: mount_letter,
                         },
-                    );
+                    )
+                });
+                if let Some(mut old) = replaced {
+                    let _ = old.child.kill();
+                    let _ = old.child.wait();
                 }
             }
             Err(e) => {

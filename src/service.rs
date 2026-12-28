@@ -15,6 +15,7 @@
 //!
 //! ```text
 //! launchctl-<arch>.exe start <CLASS> <letter> <letter:> <disk_path> <part_n>
+//! (with the registered CommandLine mounting `--ro`)
 //! ```
 //!
 //! and on removal:
@@ -80,7 +81,6 @@ pub fn run<B: FsBackend>() -> Result<()> {
 #[cfg(all(target_os = "windows", feature = "service"))]
 mod imp {
     use anyhow::{anyhow, Context, Result};
-    use std::collections::HashMap;
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -108,6 +108,7 @@ mod imp {
         MSG, WM_APP, WM_DEVICECHANGE, WM_QUIT, WNDCLASSW,
     };
 
+    use crate::mounts::MountTable;
     use crate::probe;
     use crate::scan::{self, PresentDisks};
 
@@ -265,7 +266,7 @@ mod imp {
 
         let mut st = state().lock().unwrap();
         st.shutting_down = true;
-        let drained: Vec<((String, usize), char)> = st.mounts.drain().collect();
+        let drained = st.mounts.drain();
         drop(st);
         let launcher = LauncherClient::locate().ok();
         for ((dev, n), letter) in drained {
@@ -416,7 +417,7 @@ mod imp {
 
     #[derive(Default)]
     struct State {
-        mounts: HashMap<(String, usize), char>,
+        mounts: MountTable<char>,
         shutting_down: bool,
     }
 
@@ -451,7 +452,7 @@ mod imp {
     /// each had just arrived.
     fn rescan(state: &Mutex<State>) {
         let tracked: Vec<String> = match state.lock() {
-            Ok(st) if !st.shutting_down => st.mounts.keys().map(|(d, _)| d.clone()).collect(),
+            Ok(st) if !st.shutting_down => st.mounts.tracked_disks(),
             _ => return,
         };
         match scan::disks_to_probe(&PresentDisks, &tracked) {
@@ -465,7 +466,11 @@ mod imp {
     }
 
     fn handle_arrival(state: &Mutex<State>, disk_path: &str) {
-        if state.lock().map(|s| s.shutting_down).unwrap_or(true) {
+        let skip = match state.lock() {
+            Ok(st) => st.shutting_down || st.mounts.contains_disk(disk_path),
+            Err(_) => true,
+        };
+        if skip {
             return;
         }
         if active_console_session().is_none() {
@@ -505,20 +510,9 @@ mod imp {
     }
 
     fn handle_removal(state: &Mutex<State>, disk_path: &str) {
-        let stops: Vec<((String, usize), char)> = {
-            let mut st = match state.lock() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            let keys: Vec<(String, usize)> = st
-                .mounts
-                .keys()
-                .filter(|(d, _)| scan::same_device(d, disk_path))
-                .cloned()
-                .collect();
-            keys.into_iter()
-                .filter_map(|k| st.mounts.remove(&k).map(|v| (k, v)))
-                .collect()
+        let stops: Vec<((String, usize), char)> = match state.lock() {
+            Ok(mut st) => st.mounts.remove_disk(disk_path),
+            Err(_) => return,
         };
         if stops.is_empty() {
             return;
@@ -550,6 +544,26 @@ mod imp {
     }
 
     fn spawn_partition_mount(state: &Mutex<State>, disk_path: &str, n: usize) {
+        let previous = match state.lock() {
+            Ok(mut st) => st.mounts.remove(disk_path, n),
+            Err(_) => None,
+        };
+        let launcher = match LauncherClient::locate() {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[{}] cannot locate launchctl: {e:#}", fs_name());
+                return;
+            }
+        };
+        if let Some(old_letter) = previous {
+            if let Err(e) = launcher.stop(old_letter) {
+                eprintln!(
+                    "[{}] launchctl stop {old_letter} (replacing {disk_path}#part{n}): {e:#}",
+                    fs_name()
+                );
+            }
+        }
+
         let mount_letter = match probe::pick_drive_letter() {
             Some(c) => c,
             None => {
@@ -557,14 +571,6 @@ mod imp {
                     "[{}] {disk_path}#part{n}: filesystem detected but no free drive letter",
                     fs_name()
                 );
-                return;
-            }
-        };
-
-        let launcher = match LauncherClient::locate() {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("[{}] cannot locate launchctl: {e:#}", fs_name());
                 return;
             }
         };
@@ -578,8 +584,17 @@ mod imp {
 
         match launcher.start(mount_letter, disk_path, n) {
             Ok(()) => {
-                if let Ok(mut st) = state.lock() {
-                    st.mounts.insert((disk_path.to_string(), n), mount_letter);
+                let replaced = state
+                    .lock()
+                    .ok()
+                    .and_then(|mut st| st.mounts.insert(disk_path, n, mount_letter));
+                if let Some(old_letter) = replaced {
+                    if let Err(e) = launcher.stop(old_letter) {
+                        eprintln!(
+                            "[{}] launchctl stop {old_letter} (replaced {disk_path}#part{n}): {e:#}",
+                            fs_name()
+                        );
+                    }
                 }
             }
             Err(e) => eprintln!("[{}] launchctl start failed: {e:#}", fs_name()),
@@ -638,7 +653,7 @@ mod imp {
             //        partition table; treat the whole device as the
             //        FS"
             // The CommandLine the consumer registers must match this
-            // shape, e.g. `mount %2 --drive %1 --part %3`.
+            // shape, e.g. `mount %2 --drive %1 --part %3 --ro`.
             let part_s = format!("{partition}");
             let drive_arg = format!("{letter}:");
             let status = Command::new(&self.exe)

@@ -136,8 +136,8 @@
          WinFsp.Launcher reads HKLM\SOFTWARE\WinFsp\Services\<class>\… to find
          out how to spawn FS-mount helpers. We register the `ext4-mount` class
          here so ExtFsWatcher (and ad-hoc CLI users) can ask the launcher to
-         spawn the `mount %2 [drive %1]` invocation on demand (see CommandLine
-         below for the literal template).
+         spawn the `mount %2 --drive %1 --part %3 --ro` invocation on demand
+         (see CommandLine below for the literal template).
 
          CommandLine template:
            %1 -> drive letter argument
@@ -145,8 +145,11 @@
            %3 -> 1-indexed partition number, or "0" for whole-disk
          JobControl=1 -> kill the helper if launcher dies.
          Credentials=0 -> no per-call auth handshake (FS doesn't need creds).
-         Security DACL D:P(A;;RPWPLC;;;WD) -> Everyone can Start/Stop/List.
-           Mirrors sshfs-win and rclone's defaults; fine for a mount helper.
+         Security DACL D:P(A;;RPWPLC;;;SY)(A;;RPWPLC;;;BA) -> only LocalSystem
+           and Built-in Administrators can Start/Stop/List. Everyone is not
+           granted control of the launcher class.
+         --ro -> automatic mounts are read-only; use the CLI or the right-click
+           script's -ReadWrite switch for a read-write mount.
 
          The Burn bundle (Bundle.wxs) chains the WinFsp MSI ahead of this one,
          so the WinFsp.Launcher service is up by the time these registry
@@ -178,7 +181,7 @@
           <RegistryValue
               Type="string"
               Name="CommandLine"
-              Value="mount %2 --drive %1 --part %3" />
+              Value="mount %2 --drive %1 --part %3 --ro" />
           <RegistryValue
               Type="string"
               Name="WorkDirectory"
@@ -194,7 +197,7 @@
           <RegistryValue
               Type="string"
               Name="Security"
-              Value="D:P(A;;RPWPLC;;;WD)" />
+              Value="D:P(A;;RPWPLC;;;SY)(A;;RPWPLC;;;BA)" />
         </RegistryKey>
       </Component>
 

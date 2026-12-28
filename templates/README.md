@@ -85,6 +85,14 @@ multiple files; a single sed pass over the copied tree handles it.
 | WinFsp release tag | `v2.1` | build.ps1's `$WinFspUrl` release tag; derived from `--winfsp-version`'s `<major>.<minor>` unless `--winfsp-tag` overrides |
 | WinFsp redist SHA256 | hex | build.ps1's `WinFspSha256` pin |
 
+## Hardened installer defaults
+
+The installer's WinFsp.Launcher registration grants Start/Stop/List only to
+LocalSystem and Built-in Administrators
+(`D:P(A;;RPWPLC;;;SY)(A;;RPWPLC;;;BA)`), and its launcher command line passes
+`--ro` so automatic mounts are read-only. The right-click `Mount-<Fs>.ps1`
+script also defaults to read-only; pass `-ReadWrite` to opt in to writes.
+
 ## WinFsp SHA256 pin
 
 `installer/build.ps1` refuses to build when `$WinFspSha256` is empty.

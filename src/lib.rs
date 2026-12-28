@@ -67,6 +67,7 @@
 #![allow(dead_code)] // many helpers are only used on Windows
 
 pub mod device;
+pub mod mounts;
 pub mod partition;
 pub mod probe;
 /// What a driver provides so the skeleton need not know which

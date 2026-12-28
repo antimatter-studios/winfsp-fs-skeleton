@@ -153,6 +153,31 @@ else
   fail "the default pin does not download from v2.1 with winfsp-2.1.25156.msi; it has: $(grep -E '^\\$WinFsp(MsiName|Url)' "$default_out/installer/build.ps1" | tr '\n' ' ')"
 fi
 
+# 6. The installer is hardened: only LocalSystem and Administrators may
+# Start/Stop/List the WinFsp.Launcher class, the launcher mounts read-only,
+# and the Mount script defaults to read-only.
+security='Value="D:P(A;;RPWPLC;;;SY)(A;;RPWPLC;;;BA)"'
+if grep -qF -- "$security" "$out/installer/Product.wxs" && \
+   ! grep -qF 'Value="D:P(A;;RPWPLC;;;WD)"' "$out/installer/Product.wxs"; then
+  ok "Product.wxs restricts the WinFsp.Launcher DACL to SYSTEM and Administrators"
+else
+  fail "Product.wxs does not have the hardened WinFsp.Launcher DACL: $(grep -F 'Name="Security"' "$out/installer/Product.wxs" | tr '\n' ' ')"
+fi
+if grep -qF -- 'Value="mount %2 --drive %1 --part %3 --ro"' "$out/installer/Product.wxs"; then
+  ok "Product.wxs launcher command line mounts read-only"
+else
+  fail "Product.wxs launcher command line does not mount read-only: $(grep -F 'Name="CommandLine"' "$out/installer/Product.wxs" | tr '\n' ' ')"
+fi
+ps1="$out/installer/Mount-Zfs.ps1"
+if grep -qF -- '[switch]$ReadWrite' "$ps1" && \
+   grep -qF -- 'if (-not $ReadWrite)' "$ps1" && \
+   grep -qF -- "\$args += '--ro'" "$ps1" && \
+   ! grep -qi 'Default is read-write' "$ps1"; then
+  ok "Mount-Zfs.ps1 mounts read-only by default and offers -ReadWrite"
+else
+  fail "Mount-Zfs.ps1 does not default to read-only with a -ReadWrite switch"
+fi
+
 if (( fails > 0 )); then
   printf '%s: %d check(s) failed\n' "$(basename "$0")" "$fails"
   exit 1
