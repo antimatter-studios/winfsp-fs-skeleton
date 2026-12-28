@@ -632,6 +632,8 @@ mod tests {
                 assert!(outcome.is_err(), "{case}: accepted");
                 let log = src.io_log.lock().unwrap();
                 assert!(log.is_empty(), "{case}: reached the file: {log:?}");
+                drop(log);
+                drop(src);
                 let after = std::fs::read(tf.path()).expect("read back");
                 assert!(after == original, "{case}: the file changed");
             }
@@ -709,9 +711,6 @@ mod tests {
 
         let src = FileSource::open_with_sector(tf.path(), SECTOR).expect("open");
         src.write_at(offset as u64, payload).expect("write");
-        let actual = std::fs::read(tf.path()).expect("read back");
-
-        assert_eq!(actual, expected, "file bytes differ at offset {offset}");
         let log = src.io_log.lock().unwrap();
         let writes: Vec<_> = log
             .iter()
@@ -759,6 +758,10 @@ mod tests {
         } else {
             assert!(!reads.is_empty(), "unaligned write should read first");
         }
+        drop(log);
+        drop(src);
+        let actual = std::fs::read(tf.path()).expect("read back");
+        assert_eq!(actual, expected, "file bytes differ at offset {offset}");
     }
 
     #[cfg(windows)]
