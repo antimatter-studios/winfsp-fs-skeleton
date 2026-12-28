@@ -6,7 +6,8 @@
   Thin PowerShell wrapper around `ext4.exe mount`. Accepts an optional
   image path; if omitted, opens an Open-File dialog so the user can pick
   one. Picks the first free drive letter (Z:..D:) and runs the mount in
-  the foreground -- Ctrl-C unmounts.
+  the foreground -- Ctrl-C unmounts. Mounts are read-only by default; pass
+  -ReadWrite to allow writes.
 
   Installed alongside ext4.exe in `%ProgramFiles%\ext4-win-driver\`.
 
@@ -19,15 +20,14 @@
 .PARAMETER Part
   1-indexed partition number for whole-disk images. Optional.
 
-.PARAMETER ReadOnly
-  Mount read-only. Default is read-write -- pass this switch when you
-  want to be sure nothing on the disk gets touched (forensics, damaged
-  filesystem inspection, etc).
+.PARAMETER ReadWrite
+  Mount read-write. Default is read-only -- writes only happen when this
+  switch is passed.
 
 .EXAMPLE
   Mount-Ext4.ps1 C:\images\rootfs.img
   Mount-Ext4.ps1 -ImagePath disk.img -DriveLetter Y: -Part 1
-  Mount-Ext4.ps1 -ImagePath disk.img -ReadOnly  # safe inspection mode
+  Mount-Ext4.ps1 -ImagePath disk.img -ReadWrite  # allow writes
   Mount-Ext4.ps1                                # opens file picker
 #>
 
@@ -43,7 +43,7 @@ param(
     [int]$Part,
 
     [Parameter()]
-    [switch]$ReadOnly
+    [switch]$ReadWrite
 )
 
 $ErrorActionPreference = 'Stop'
@@ -113,11 +113,11 @@ $args = @('mount', $ImagePath, '--drive', $DriveLetter)
 if ($PSBoundParameters.ContainsKey('Part')) {
     $args += @('--part', "$Part")
 }
-if ($ReadOnly) {
+if (-not $ReadWrite) {
     $args += '--ro'
 }
 
-$mode = if ($ReadOnly) { 'read-only' } else { 'read-write' }
+$mode = if ($ReadWrite) { 'read-write' } else { 'read-only' }
 Write-Host "Mounting $ImagePath at $DriveLetter ($mode) ..."
 Write-Host "Ctrl-C in this window to unmount."
 Write-Host ""

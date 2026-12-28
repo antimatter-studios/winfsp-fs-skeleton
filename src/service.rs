@@ -15,6 +15,7 @@
 //!
 //! ```text
 //! launchctl-<arch>.exe start <CLASS> <letter> <letter:> <disk_path> <part_n>
+//! (with the registered CommandLine mounting `--ro`)
 //! ```
 //!
 //! and on removal:

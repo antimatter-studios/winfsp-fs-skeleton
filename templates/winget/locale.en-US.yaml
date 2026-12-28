@@ -20,8 +20,8 @@ Description: |
   browsing without mounting (info, ls, stat, cat, tree, parts, audit).
 
   Setup.exe chains the WinFsp redistributable so end users only run
-  one installer. Read-write is the default mount mode; pass --ro to
-  the CLI or -ReadOnly to the right-click verb for safe inspection.
+  one installer. Mounts are read-only by default; pass --ro to the CLI
+  or -ReadWrite to the right-click verb to allow writes.
 Tags:
   - ext4
   - filesystem
