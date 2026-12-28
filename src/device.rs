@@ -5,9 +5,15 @@
 //! positional reads (`pread` on Unix, `ReadFile` with `OVERLAPPED` on
 //! Windows) so it's safe to share across threads without a `Mutex`.
 //!
+//! [`FileSource::open_rw`] takes an exclusive OS lock and
+//! [`FileSource::open`] a shared lock: a second writer is refused clearly,
+//! readers share the image, and the lock is released when the source drops
+//! (including on an error while opening).
+//!
 //! On Windows, [`FileSource::open`] additionally:
-//!   - opens with `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`
-//!     so a mounted volume can still be opened for reading;
+//!   - opens with `FILE_SHARE_READ | FILE_SHARE_WRITE` (not
+//!     `FILE_SHARE_DELETE`, so a mounted image cannot be unlinked or
+//!     replaced underneath the mount);
 //!   - falls back to `IOCTL_DISK_GET_LENGTH_INFO` when `metadata().len()`
 //!     reports 0 (raw devices like `\\.\X:` and `\\.\PhysicalDriveN`).
 //!
@@ -117,6 +123,7 @@ impl FileSource {
     /// Open read-only.
     pub fn open(path: &Path) -> Result<Self> {
         let file = open_with_share(path, false)?;
+        lock_source(&file, false, path)?;
         let size = compute_size(&file).with_context(|| format!("sizing {path:?}"))?;
         let sector = detect_sector_alignment(&file);
         Ok(Self {
@@ -129,12 +136,13 @@ impl FileSource {
         })
     }
 
-    /// Open read-write. On Windows uses the same generous share mode
-    /// (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`) plus
-    /// `.write(true)` so a mounted volume can still be reopened. On Unix
-    /// this is just `OpenOptions::new().read(true).write(true)`.
+    /// Open read-write with an exclusive lock, so a second writer fails
+    /// with a clear "already in use" error. On Windows opens with
+    /// `FILE_SHARE_READ | FILE_SHARE_WRITE` (no delete sharing) plus
+    /// `.write(true)`. On Unix this is `OpenOptions::new().read(true).write(true)`.
     pub fn open_rw(path: &Path) -> Result<Self> {
         let file = open_with_share(path, true)?;
+        lock_source(&file, true, path)?;
         let size = compute_size(&file).with_context(|| format!("sizing {path:?}"))?;
         let sector = detect_sector_alignment(&file);
         Ok(Self {
@@ -154,6 +162,7 @@ impl FileSource {
     #[cfg(test)]
     pub(crate) fn open_with_sector(path: &Path, sector: u64) -> Result<Self> {
         let file = open_with_share(path, true)?;
+        lock_source(&file, true, path)?;
         let size = compute_size(&file).with_context(|| format!("sizing {path:?}"))?;
         Ok(Self {
             file,
@@ -353,6 +362,26 @@ impl BlockSource for FileSource {
 // Platform-specific opening + sizing
 // ---------------------------------------------------------------------------
 
+/// Take the OS advisory lock for a source: exclusive for a writer, shared
+/// for a reader. The `File` owns the lock; dropping it (including when a
+/// later open step fails) releases it.
+fn lock_source(file: &File, write: bool, path: &Path) -> Result<()> {
+    let outcome = if write {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(std::fs::TryLockError::WouldBlock) => Err(anyhow::anyhow!(
+            "{path:?} is already in use by another mount; a read-write mount needs an exclusive lock"
+        )),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(anyhow::Error::new(e).context(format!("locking {path:?}")))
+        }
+    }
+}
+
 #[cfg(unix)]
 fn open_with_share(path: &Path, write: bool) -> Result<File> {
     use std::fs::OpenOptions;
@@ -367,13 +396,13 @@ fn open_with_share(path: &Path, write: bool) -> Result<File> {
 fn open_with_share(path: &Path, write: bool) -> Result<File> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt;
-    // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE = 7. Required
-    // when reading/writing a mounted volume so the kernel doesn't reject
-    // us with ERROR_SHARING_VIOLATION.
+    // FILE_SHARE_READ | FILE_SHARE_WRITE = 3. Share read/write so readers
+    // and the lock error can be checked, but not delete: a mounted image
+    // must not be unlinked or replaced while open.
     OpenOptions::new()
         .read(true)
         .write(write)
-        .share_mode(0x7)
+        .share_mode(0x3)
         .open(path)
         .with_context(|| format!("opening {path:?}"))
 }
