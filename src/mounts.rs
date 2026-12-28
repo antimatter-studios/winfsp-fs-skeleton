@@ -7,27 +7,51 @@
 
 use std::collections::HashMap;
 
+use crate::scan::same_device;
+
 /// Mounts keyed by `(disk_device_path, partition_number)`.
-#[derive(Default)]
 pub struct MountTable<M> {
     entries: HashMap<(String, usize), M>,
+}
+
+impl<M> Default for MountTable<M> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
 }
 
 impl<M> MountTable<M> {
     /// Whether any partition of `disk_path` is currently mounted.
     pub fn contains_disk(&self, disk_path: &str) -> bool {
-        self.entries.keys().any(|(d, _)| d == disk_path)
+        self.entries
+            .keys()
+            .any(|(d, _)| same_device(d, disk_path))
     }
 
     /// Insert a mount, returning the mount it replaced under the same
     /// logical key, if any.
     pub fn insert(&mut self, disk_path: &str, partition: usize, mount: M) -> Option<M> {
-        self.entries.insert((disk_path.to_string(), partition), mount)
+        let existing = self
+            .entries
+            .keys()
+            .find(|(d, n)| *n == partition && same_device(d, disk_path))
+            .cloned();
+        let replaced = existing.and_then(|k| self.entries.remove(&k));
+        self.entries
+            .insert((disk_path.to_string(), partition), mount);
+        replaced
     }
 
     /// Remove and return the mount for `(disk_path, partition)`.
     pub fn remove(&mut self, disk_path: &str, partition: usize) -> Option<M> {
-        self.entries.remove(&(disk_path.to_string(), partition))
+        let key = self
+            .entries
+            .keys()
+            .find(|(d, n)| *n == partition && same_device(d, disk_path))
+            .cloned()?;
+        self.entries.remove(&key)
     }
 
     /// Remove and return every mount for `disk_path`, with its stored key.
@@ -35,7 +59,7 @@ impl<M> MountTable<M> {
         let keys: Vec<(String, usize)> = self
             .entries
             .keys()
-            .filter(|(d, _)| d == disk_path)
+            .filter(|(d, _)| same_device(d, disk_path))
             .cloned()
             .collect();
         keys.into_iter()
@@ -47,7 +71,7 @@ impl<M> MountTable<M> {
     pub fn tracked_disks(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for (disk, _) in self.entries.keys() {
-            if !out.iter().any(|d| d == disk) {
+            if !out.iter().any(|d| same_device(d, disk)) {
                 out.push(disk.clone());
             }
         }

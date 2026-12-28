@@ -56,10 +56,17 @@ pub fn detect_at<B: FsBackend, S: BlockSource + ?Sized>(src: &S, offset: u64) ->
     B::detect(&buf)
 }
 
+/// How many partition entries a single disk can cost us to probe. A
+/// regular GPT holds at most 128 and Windows exposes only 22 usable drive
+/// letters (E..Z), so capping well below either keeps a crafted 4096-entry
+/// table from stalling the watcher or service.
+pub const MAX_PARTITIONS_PER_DISK: usize = 32;
+
 /// Probe every entry of a partition table: `probe` is asked about the
 /// entry's byte offset, `mount` is called for each entry it says yes to,
 /// and `report` for each one it could not answer for. Entries are
-/// numbered from 1, as `mount --part` numbers them.
+/// numbered from 1, as `mount --part` numbers them. At most
+/// [`MAX_PARTITIONS_PER_DISK`] entries are probed per disk.
 ///
 /// The first LBA of a GPT entry is any 64-bit value. An entry whose byte
 /// offset does not fit in `u64` is corrupt: it is reported, never probed.
@@ -69,7 +76,7 @@ pub(crate) fn probe_partitions(
     mut mount: impl FnMut(usize),
     mut report: impl FnMut(usize, anyhow::Error),
 ) {
-    for (idx, part) in parts.iter().enumerate() {
+    for (idx, part) in parts.iter().take(MAX_PARTITIONS_PER_DISK).enumerate() {
         let n = idx + 1;
         let Some(offset) = part.start_lba.checked_mul(part.sector_size) else {
             report(
