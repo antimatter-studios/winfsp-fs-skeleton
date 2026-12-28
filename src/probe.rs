@@ -384,8 +384,7 @@ mod window_tests {
         let mut img = vec![0u8; img_len];
         img[446 + 4] = 0xEE;
         img[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
-        img[446 + 12..446 + 16]
-            .copy_from_slice(&(((img_len / 512) - 1) as u32).to_le_bytes());
+        img[446 + 12..446 + 16].copy_from_slice(&(((img_len / 512) - 1) as u32).to_le_bytes());
         img[510..512].copy_from_slice(&[0x55, 0xAA]);
         let header = &mut img[512..1024];
         header[0..8].copy_from_slice(b"EFI PART");

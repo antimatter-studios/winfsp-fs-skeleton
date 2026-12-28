@@ -653,7 +653,7 @@ mod imp {
             //        partition table; treat the whole device as the
             //        FS"
             // The CommandLine the consumer registers must match this
-            // shape, e.g. `mount %2 --drive %1 --part %3`.
+            // shape, e.g. `mount %2 --drive %1 --part %3 --ro`.
             let part_s = format!("{partition}");
             let drive_arg = format!("{letter}:");
             let status = Command::new(&self.exe)

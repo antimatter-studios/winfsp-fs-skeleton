@@ -25,9 +25,7 @@ impl<M> Default for MountTable<M> {
 impl<M> MountTable<M> {
     /// Whether any partition of `disk_path` is currently mounted.
     pub fn contains_disk(&self, disk_path: &str) -> bool {
-        self.entries
-            .keys()
-            .any(|(d, _)| same_device(d, disk_path))
+        self.entries.keys().any(|(d, _)| same_device(d, disk_path))
     }
 
     /// Insert a mount, returning the mount it replaced under the same

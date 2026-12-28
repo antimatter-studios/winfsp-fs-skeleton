@@ -421,7 +421,8 @@ mod imp {
             let _ = old.child.wait();
             println!(
                 "[{}] {disk_path}#part{n} re-arrived -> unmounted previous child on {}:",
-                B::FS_NAME, old.letter
+                B::FS_NAME,
+                old.letter
             );
         }
 
