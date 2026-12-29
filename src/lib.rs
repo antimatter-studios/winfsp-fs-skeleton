@@ -79,6 +79,9 @@ pub mod translate;
 
 pub mod watch;
 
+#[cfg(test)]
+mod partition_volumes_tests;
+
 // `service` is exposed unconditionally so consumers don't have to
 // know about the skeleton's internal feature topology -- their
 // dispatch can always say `winfsp_fs_skeleton::service::run::<B>()`.
