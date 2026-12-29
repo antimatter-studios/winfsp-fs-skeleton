@@ -19,7 +19,8 @@
 //!   arrivals, walks the partition table directly, asks
 //!   WinFsp.Launcher to spawn per-partition mounts in the active
 //!   console session.
-//! - [`partition`] -- MBR/GPT parsing. Pure logic, FS-agnostic.
+//! - [`partition`] -- MBR/GPT parsing and md/LVM transport discovery
+//!   ([`partition::walk`]), FS-agnostic.
 //! - [`device`] -- `BlockSource` trait + `FileSource` impl with
 //!   sector-aligned raw-disk reads on Windows.
 //! - [`probe`] -- drive-letter selection, `GUID_DEVINTERFACE_DISK`
@@ -78,6 +79,9 @@ pub mod scan;
 pub mod translate;
 
 pub mod watch;
+
+#[cfg(test)]
+mod partition_volumes_tests;
 
 // `service` is exposed unconditionally so consumers don't have to
 // know about the skeleton's internal feature topology -- their
