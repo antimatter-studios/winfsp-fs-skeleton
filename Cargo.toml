@@ -26,6 +26,10 @@ service = ["dep:windows-service"]
 [dependencies]
 anyhow = "1"
 ctrlc = "3"
+# Transport detection for Linux md RAID and LVM2 volumes: the partition
+# walker delegates to disk_partitions::volumes::scan so every Windows driver
+# gets it without a scanner of its own.
+rust-disk-partitions = "0.9"
 
 [dev-dependencies]
 tempfile = "3"

@@ -13,7 +13,9 @@
 
 use crate::device::{BlockSource, FileSource};
 use anyhow::{bail, Context, Result};
+use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 const SECTOR: u64 = 512;
 const MBR_SIG_OFF: usize = 510;
@@ -282,6 +284,225 @@ fn format_guid(g: &[u8; 16]) -> String {
         g[8], g[9],
         g[10], g[11], g[12], g[13], g[14], g[15],
     )
+}
+
+/// A named source handed to [`walk`].
+pub struct Device {
+    name: String,
+    source: Arc<dyn BlockSource>,
+}
+
+impl Device {
+    /// `source`, reported as `name` (a path, or whatever tells the caller's
+    /// devices apart).
+    pub fn from_source(name: impl Into<String>, source: Arc<dyn BlockSource>) -> Self {
+        Self {
+            name: name.into(),
+            source,
+        }
+    }
+
+    /// Open `path` read-only and name it as the path displays.
+    pub fn open(path: &Path) -> Result<Self> {
+        let source =
+            FileSource::open(path).with_context(|| format!("opening {}", path.display()))?;
+        Ok(Self::from_source(
+            path.display().to_string(),
+            Arc::new(source),
+        ))
+    }
+
+    /// The name this device is reported by.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The device itself.
+    pub fn source(&self) -> &Arc<dyn BlockSource> {
+        &self.source
+    }
+}
+
+/// One readable volume found by [`walk`]: a plain disk or partition, an md
+/// array, or an LVM2 logical volume.
+pub struct Volume {
+    name: String,
+    source: Arc<dyn BlockSource>,
+    degraded: bool,
+}
+
+impl Volume {
+    /// The volume's name: the disk or partition name, `md array <name>`, or
+    /// `<volume group>/<logical volume>`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The read-only device to hand to a filesystem reader.
+    pub fn source(&self) -> &Arc<dyn BlockSource> {
+        &self.source
+    }
+
+    /// Whether a member or image is missing and the volume is read around it.
+    pub fn is_degraded(&self) -> bool {
+        self.degraded
+    }
+}
+
+impl fmt::Debug for Volume {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Volume")
+            .field("name", &self.name)
+            .field("size", &self.source.size())
+            .field("degraded", &self.degraded)
+            .finish()
+    }
+}
+
+/// A device, array or volume the walker could not use, and why. It is not
+/// listed as a plain volume, so it is never mistaken for a filesystem.
+#[derive(Debug)]
+pub struct Refusal {
+    device: String,
+    error: String,
+}
+
+impl Refusal {
+    /// The device, array or volume the refusal names.
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// What was wrong with it.
+    pub fn error(&self) -> &str {
+        &self.error
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.device, self.error)
+    }
+}
+
+/// What [`walk`] found across the devices it was given.
+#[derive(Debug, Default)]
+pub struct Walk {
+    /// Readable volumes, each with a read-only source.
+    pub volumes: Vec<Volume>,
+    /// Devices, arrays and volumes that could not be used, named.
+    pub refused: Vec<Refusal>,
+}
+
+/// A [`BlockSource`] adapted to the [`disk_partitions::BlockRead`] the
+/// transport scanner takes.
+struct ReadOnlySource(Arc<dyn BlockSource>);
+
+impl disk_partitions::BlockRead for ReadOnlySource {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> disk_partitions::fs_core::Result<()> {
+        self.0
+            .read_at(offset, buf)
+            .map_err(disk_partitions::fs_core::Error::Io)
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.0.size()
+    }
+}
+
+/// An assembled array or logical volume adapted back to a [`BlockSource`].
+struct AssembledSource(Arc<dyn disk_partitions::BlockRead>);
+
+impl BlockSource for AssembledSource {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        match self.0.read_at(offset, buf) {
+            Ok(()) => Ok(()),
+            Err(disk_partitions::fs_core::Error::Io(e)) => Err(e),
+            Err(e) => Err(std::io::Error::other(e.to_string())),
+        }
+    }
+
+    fn size(&self) -> u64 {
+        self.0.size_bytes()
+    }
+}
+
+/// Walk `devices` for md arrays and LVM2 logical volumes, using
+/// [`disk_partitions::volumes::scan`].
+///
+/// Each readable plain partition or disk, md array, and visible logical
+/// volume is returned once as a [`Volume`] with a read-only [`BlockSource`].
+/// Missing members leave a readable volume marked degraded; damaged or
+/// unsupported devices are named in [`Walk::refused`] and never listed as
+/// plain volumes.
+pub fn walk(devices: Vec<Device>) -> Walk {
+    let named = devices
+        .into_iter()
+        .map(|d| {
+            disk_partitions::volumes::NamedDevice::new(d.name, Arc::new(ReadOnlySource(d.source)))
+        })
+        .collect();
+    let found = disk_partitions::volumes::scan(named);
+
+    let mut out = Walk::default();
+    let mut arrays: Vec<(String, bool)> = Vec::new();
+    for array in &found.arrays {
+        let name = format!("md array {}", array.name);
+        match &array.device {
+            Ok(device) => arrays.push((name, device.is_degraded())),
+            Err(e) => out.refused.push(Refusal {
+                device: name,
+                error: e.to_string(),
+            }),
+        }
+    }
+    let degraded_array = |name: &str| {
+        arrays.iter().any(|(base, degraded)| {
+            *degraded
+                && (name == base
+                    || name
+                        .strip_prefix(base.as_str())
+                        .is_some_and(|rest| rest.starts_with(" partition ")))
+        })
+    };
+
+    for device in found.others {
+        let name = device.name().to_string();
+        let degraded = degraded_array(&name);
+        out.volumes.push(Volume {
+            name,
+            source: Arc::new(AssembledSource(device.source().clone())),
+            degraded,
+        });
+    }
+    for group in found.volume_groups {
+        for lv in group.volumes {
+            let name = format!("{}/{}", group.name, lv.name);
+            match lv.device {
+                Ok(device) => out.volumes.push(Volume {
+                    degraded: device.is_degraded(),
+                    source: Arc::new(AssembledSource(device.source().clone())),
+                    name,
+                }),
+                Err(e) => out.refused.push(Refusal {
+                    device: name,
+                    error: e.to_string(),
+                }),
+            }
+        }
+    }
+    for refused in found.refused {
+        out.refused.push(Refusal {
+            device: refused.device.name().to_string(),
+            error: refused.error.to_string(),
+        });
+    }
+    out
+}
+
+/// Walk one file (a disk image or raw device) read-only.
+pub fn walk_path(path: &Path) -> Result<Walk> {
+    Ok(walk(vec![Device::open(path)?]))
 }
 
 #[cfg(test)]

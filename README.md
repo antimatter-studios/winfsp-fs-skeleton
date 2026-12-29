@@ -22,6 +22,9 @@ working end-to-end reference.
   a child process via `Command::spawn` instead of going through
   WinFsp.Launcher. Useful for development.
 - **Partition table parsing** (`partition`) -- MBR + GPT.
+- **md/LVM transport detection** (`partition::walk`) -- delegates to
+  `disk_partitions::volumes::scan` so a driver gets Linux md arrays and LVM2
+  logical volumes as read-only `BlockSource`s, including degraded arrays.
 - **Raw-device I/O** (`device`) -- `BlockSource` trait + `FileSource`
   with sector-aligned reads on Windows.
 - **Helpers** (`probe`) -- drive-letter selection, the
