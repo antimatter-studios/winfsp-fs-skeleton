@@ -6,6 +6,12 @@ patch never does.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-29
+
+Minor rather than patch: `watch::run` and `service::run` now return an error
+on targets where they cannot run, so a driver that returns the result from
+`main` exits non-zero; the new partition-walk APIs are additive.
+
 ### Changed
 
 - **Breaking: `service::run` returns an error in a build that has no
@@ -25,6 +31,16 @@ patch never does.
 
 ### Added
 
+- **The partition walker finds Linux md arrays and LVM2 logical volumes.**
+  `partition::walk` and `partition::walk_path` hand disks or partitions to
+  `disk_partitions::volumes::scan` (rust-disk-partitions 0.9) and return every
+  readable disk, partition, md array and visible logical volume once as a
+  `Volume` with a read-only `BlockSource`. Missing members mark a readable
+  volume degraded, and damaged or unsupported devices are named in
+  `Walk::refused` instead of being listed as plain volumes. Drivers get
+  md/LVM transport detection from the skeleton without scanning code of their
+  own.
+
 - **The values each Windows driver must have to itself are recorded and
   checked.** `identity/family.tsv` holds them for the family,
   `scripts/check-identity.py` fails a driver that has a sibling's, and
@@ -42,6 +58,10 @@ patch never does.
   watcher and the service share, and it is tested on every host.
 
 ### Fixed
+
+- **Installer templates are hardened.** The WinFsp.Launcher DACL grants Start/Stop/List only to LocalSystem and Built-in Administrators (`D:P(A;;RPWPLC;;;SY)(A;;RPWPLC;;;BA)`), the launcher command line and the foreground watcher pass `--ro`, and `Mount-Fs.ps1` defaults to read-only with a `-ReadWrite` switch.
+- **Duplicate disk arrivals no longer leak mounts.** The watcher and service skip a disk that is already mounted, replace an existing mount key only after stopping or killing it, compare disk paths case-insensitively, and probe at most 32 GPT entries per disk.
+- **Read-write image mounts hold an exclusive OS lock.** `FileSource::open_rw` takes an exclusive lock and `FileSource::open` a shared lock, so a second writer fails with a clear in-use error, readers share, locks release on drop, and Windows handles omit `FILE_SHARE_DELETE`.
 
 - **A corrupt GPT no longer overflows the partition parser.** An entry array
   whose byte range does not fit in `u64` is an error naming its LBA; it
