@@ -76,16 +76,16 @@ mod imp {
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        GetWindowLongPtrW, PostThreadMessageW, RegisterClassW, RegisterDeviceNotificationW,
-        SetWindowLongPtrW, TranslateMessage, UnregisterClassW, UnregisterDeviceNotification,
-        DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE,
-        DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W, GWLP_USERDATA, HWND_MESSAGE,
-        MSG, WM_DEVICECHANGE, WM_QUIT, WNDCLASSW,
+        PostThreadMessageW, RegisterClassW, RegisterDeviceNotificationW, TranslateMessage,
+        UnregisterClassW, UnregisterDeviceNotification, DBT_DEVICEARRIVAL,
+        DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE,
+        DEV_BROADCAST_DEVICEINTERFACE_W, HWND_MESSAGE, MSG, WM_DEVICECHANGE, WM_QUIT, WNDCLASSW,
     };
 
     use crate::mounts::MountTable;
     use crate::probe;
     use crate::scan::{self, PresentDisks};
+    use crate::window;
     use crate::FsBackend;
 
     /// Window class name. Wide-encoded inline to avoid pulling in
@@ -154,7 +154,7 @@ mod imp {
     pub fn run<B: FsBackend>() -> Result<()> {
         // Stable static pointer to State for the wndproc to find via
         // GWLP_USERDATA.
-        let state_ptr = state::<B>() as *const Mutex<State> as isize;
+        let state_ptr = state::<B>() as *const Mutex<State>;
 
         // Ctrl-C handler posts WM_QUIT to wake the message pump,
         // which then unwinds via the cleanup at the end of `run`.
@@ -175,7 +175,7 @@ mod imp {
     /// Build the message-only window, register for disk events,
     /// drain the message pump until WM_QUIT, then tear everything
     /// down.
-    unsafe fn run_pump<B: FsBackend>(state_ptr: isize) -> Result<()> {
+    unsafe fn run_pump<B: FsBackend>(state_ptr: *const Mutex<State>) -> Result<()> {
         let hinstance = GetModuleHandleW(ptr::null());
 
         let mut wc: WNDCLASSW = std::mem::zeroed();
@@ -213,7 +213,7 @@ mod imp {
             ));
         }
 
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr);
+        window::set_user_data(hwnd, state_ptr);
 
         // Subscribe to disk-class device-interface notifications.
         let mut filter: DEV_BROADCAST_DEVICEINTERFACE_W = std::mem::zeroed();
@@ -294,7 +294,7 @@ mod imp {
         if msg == WM_DEVICECHANGE {
             let event = wparam as u32;
             if event == DBT_DEVICEARRIVAL || event == DBT_DEVICEREMOVECOMPLETE {
-                let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Mutex<State>;
+                let state_ptr: *const Mutex<State> = window::user_data(hwnd);
                 let bdi = lparam as *const DEV_BROADCAST_DEVICEINTERFACE_W;
                 if !state_ptr.is_null() {
                     if let Some(disk_path) = probe::device_interface_name(bdi) {

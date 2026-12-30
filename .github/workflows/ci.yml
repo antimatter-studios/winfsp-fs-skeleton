@@ -40,6 +40,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check ${{ matrix.features }}
 
+  # Cross-check 32-bit Windows from Linux. On `i686-pc-windows-gnullvm`,
+  # windows-sys aliases `SetWindowLongPtrW`/`GetWindowLongPtrW` to the
+  # 32-bit `SetWindowLongW`/`GetWindowLongW`, whose payload is `i32` rather
+  # than `isize`; without this the native Windows job (x86_64 only) cannot
+  # catch a pointer-width mismatch in the watcher or service. `cargo check`
+  # only type-checks, no linker or LLVM-MinGW runtime is needed.
+  check-x86:
+    name: check (i686-pc-windows-gnullvm, ${{ matrix.features }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - "--no-default-features"
+          - "--no-default-features --features service"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # rust-toolchain.toml selects the pinned toolchain, not the action's
+      # `stable`, so the target is added to the toolchain cargo will use.
+      - run: rustup target add i686-pc-windows-gnullvm
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --target i686-pc-windows-gnullvm ${{ matrix.features }}
+
   # Library tests. We deliberately stay on `--lib` + `--no-default-features`
   # so the suite runs identically on every host; the `service` feature only
   # affects code paths exercised by integration tests on Windows.
