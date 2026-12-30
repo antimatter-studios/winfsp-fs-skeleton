@@ -80,6 +80,9 @@ pub mod translate;
 
 pub mod watch;
 
+#[cfg(windows)]
+mod window;
+
 #[cfg(test)]
 mod partition_volumes_tests;
 

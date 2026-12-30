@@ -101,16 +101,17 @@ mod imp {
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        GetWindowLongPtrW, PostThreadMessageW, RegisterClassW, RegisterDeviceNotificationW,
-        SetWindowLongPtrW, TranslateMessage, UnregisterClassW, UnregisterDeviceNotification,
-        DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE,
-        DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W, GWLP_USERDATA, HWND_MESSAGE,
-        MSG, WM_APP, WM_DEVICECHANGE, WM_QUIT, WNDCLASSW,
+        PostThreadMessageW, RegisterClassW, RegisterDeviceNotificationW, TranslateMessage,
+        UnregisterClassW, UnregisterDeviceNotification, DBT_DEVICEARRIVAL,
+        DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE,
+        DEV_BROADCAST_DEVICEINTERFACE_W, HWND_MESSAGE, MSG, WM_APP, WM_DEVICECHANGE, WM_QUIT,
+        WNDCLASSW,
     };
 
     use crate::mounts::MountTable;
     use crate::probe;
     use crate::scan::{self, PresentDisks};
+    use crate::window;
 
     /// Thread message asking the pump to rescan the present disks.
     /// Posted by the SCM control handler, which runs on another
@@ -242,7 +243,7 @@ mod imp {
             process_id: None,
         })?;
 
-        let state_ptr = state() as *const Mutex<State> as isize;
+        let state_ptr = state() as *const Mutex<State>;
         let pump = unsafe { Pump::open(state_ptr)? };
 
         handle.set_service_status(ServiceStatus {
@@ -309,7 +310,7 @@ mod imp {
     }
 
     impl Pump {
-        unsafe fn open(state_ptr: isize) -> Result<Self> {
+        unsafe fn open(state_ptr: *const Mutex<State>) -> Result<Self> {
             let hinstance = GetModuleHandleW(ptr::null());
 
             let mut wc: WNDCLASSW = std::mem::zeroed();
@@ -345,7 +346,7 @@ mod imp {
                 ));
             }
 
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr);
+            window::set_user_data(hwnd, state_ptr);
 
             let mut filter: DEV_BROADCAST_DEVICEINTERFACE_W = std::mem::zeroed();
             filter.dbcc_size = std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32;
@@ -430,7 +431,7 @@ mod imp {
         if msg == WM_DEVICECHANGE {
             let event = wparam as u32;
             if event == DBT_DEVICEARRIVAL || event == DBT_DEVICEREMOVECOMPLETE {
-                let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Mutex<State>;
+                let state_ptr: *const Mutex<State> = window::user_data(hwnd);
                 let bdi = lparam as *const DEV_BROADCAST_DEVICEINTERFACE_W;
                 if !state_ptr.is_null() {
                     if let Some(disk_path) = probe::device_interface_name(bdi) {
