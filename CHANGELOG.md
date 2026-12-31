@@ -6,6 +6,22 @@ patch never does.
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-31
+
+Patch rather than minor: no public API changes, so every driver that compiled
+against 0.3.0 still compiles.
+
+### Fixed
+
+- **The watcher and the service compile for 32-bit Windows.** On
+  `i686-pc-windows-gnullvm`, windows-sys aliases `SetWindowLongPtrW` and
+  `GetWindowLongPtrW` to the 32-bit `SetWindowLongW` and `GetWindowLongW`,
+  whose payload is `i32` rather than `isize`, so handing `state_ptr: isize` to
+  the window user-data slot failed to compile at both call sites. A shared
+  conversion in `window` now stores and loads the pointer for either target
+  width, with 64-bit behavior unchanged, and CI checks both feature
+  configurations for the target.
+
 ## [0.3.0] — 2026-12-29
 
 Minor rather than patch: `watch::run` and `service::run` now return an error
